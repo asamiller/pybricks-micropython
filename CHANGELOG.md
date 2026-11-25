@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Fixed City Hub sometimes not turning on properly after being switched off.
+
 [Unreleased]: https://github.com/pybricks/pybricks-micropython/compare/v4.1.3...HEAD
 
 ## [4.1.3] - 2026-11-06
