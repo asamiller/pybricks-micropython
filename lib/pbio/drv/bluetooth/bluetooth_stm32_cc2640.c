@@ -1334,10 +1334,14 @@ static void handle_event(uint8_t *packet) {
                         // in the Apple spec, such as the interval must be a
                         // multiple of 15 ms.
                         // [1]: https://developer.apple.com/accessories/Accessory-Design-Guidelines.pdf
+                        // Movable Bricks: the hub never scans (the Mac connects
+                        // to every device itself), and a command's trip to the
+                        // hub is one connection event, so ask for the shortest
+                        // interval Apple allows, 15 ms, instead of 30-60 ms.
                         gapUpdateLinkParamReq_t req = {
                             .connectionHandle = conn_handle,
-                            .intervalMin = 24, // 24 * 1.25 ms = 30 ms
-                            .intervalMax = 48, // 48 * 1.25 ms = 60 ms
+                            .intervalMin = 12, // 12 * 1.25 ms = 15 ms
+                            .intervalMax = 12, // Apple allows min == max == 15 ms
                             .connLatency = 0,
                             .connTimeout = 500, // 500 * 10 ms = 5 s
                         };
