@@ -114,6 +114,12 @@ static bool advertising_data_received;
 // handle to connected Bluetooth device
 static uint16_t conn_handle = NO_CONNECTION;
 static uint16_t conn_mtu;
+// Movable Bricks: the host link's connection interval as the link layer last
+// said it, in 1.25 ms units (on connecting, then on each parameter update),
+// and the status of the latest update (0xFF before one), for the application
+// to report. Read only; nothing here acts on them.
+static uint16_t conn_interval;
+static uint8_t conn_update_status = 0xFF;
 // Set while waiting for our reply to the central to go out, since only one
 // command can be queued at a time.
 static bool exchange_mtu_rsp_pending;
@@ -346,6 +352,13 @@ pbio_error_t pbdrv_bluetooth_stop_advertising_func(pbio_os_state_t *state, void 
     pbdrv_bluetooth_advertising_state = PBDRV_BLUETOOTH_ADVERTISING_STATE_NONE;
 
     PBIO_OS_ASYNC_END(PBIO_SUCCESS);
+}
+
+uint16_t pbdrv_bluetooth_get_connection_interval(uint8_t *update_status) {
+    if (update_status) {
+        *update_status = conn_update_status;
+    }
+    return conn_handle == NO_CONNECTION ? 0 : conn_interval;
 }
 
 uint16_t pbdrv_bluetooth_get_max_message_size(void) {
@@ -1315,6 +1328,9 @@ static void handle_event(uint8_t *packet) {
                     if (data[12] == GAP_PROFILE_PERIPHERAL) {
                         // we currently only allow connection from one central
                         conn_handle = (data[11] << 8) | data[10];
+                        // GAP_LinkEstablished: connInterval follows the role byte.
+                        conn_interval = pbio_get_uint16_le(&data[13]);
+                        conn_update_status = 0xFF;
                         DBG("link: %04x", conn_handle);
                         // assume minimum MTU until we get an exchange MTU request
                         conn_mtu = ATT_MTU_SIZE;
@@ -1365,7 +1381,14 @@ static void handle_event(uint8_t *packet) {
                 break;
 
                 case GAP_LINK_PARAM_UPDATE:
-                    // we get this event, but don't need to do anything about it
+                    // GAP_LinkParamUpdate: status, connection handle, then the
+                    // interval now in force when the status is success.
+                    if (connection_handle == conn_handle) {
+                        conn_update_status = status;
+                        if (status == 0) {
+                            conn_interval = pbio_get_uint16_le(&data[5]);
+                        }
+                    }
                     break;
 
                 case GAP_DEVICE_INFORMATION:

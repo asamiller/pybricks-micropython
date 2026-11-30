@@ -95,6 +95,17 @@ bool pbdrv_bluetooth_hci_is_enabled(void);
 uint16_t pbdrv_bluetooth_get_max_message_size(void);
 
 /**
+ * Gets the host link's connection interval as the link layer last said it.
+ *
+ * Only the STM32 + CC2640 driver keeps it.
+ *
+ * @param [out] update_status   The status of the latest connection parameter
+ *                              update on this link, 0xFF before one; may be NULL.
+ * @return                      The interval in 1.25 ms units, 0 with no host.
+ */
+uint16_t pbdrv_bluetooth_get_connection_interval(uint8_t *update_status);
+
+/**
  * Checks if the given peripheral is connected.
  *
  * @param [in]  peri    The peripheral to check.
