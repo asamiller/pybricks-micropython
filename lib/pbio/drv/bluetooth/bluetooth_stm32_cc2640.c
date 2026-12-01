@@ -114,12 +114,22 @@ static bool advertising_data_received;
 // handle to connected Bluetooth device
 static uint16_t conn_handle = NO_CONNECTION;
 static uint16_t conn_mtu;
-// Movable Bricks: the host link's connection interval as the link layer last
-// said it, in 1.25 ms units (on connecting, then on each parameter update),
-// and the status of the latest update (0xFF before one), for the application
-// to report. Read only; nothing here acts on them.
+// Movable Bricks: the host link's connection parameters as the link layer last
+// said them (on connecting, then on each parameter update): the interval in
+// 1.25 ms units, the peripheral latency in events, the supervision timeout in
+// 10 ms units, and the status of the latest update (0xFF before one), for the
+// application to report.
 static uint16_t conn_interval;
+static uint16_t conn_latency;
+static uint16_t conn_timeout;
 static uint8_t conn_update_status = 0xFF;
+// Movable Bricks: the interval the hub asks the central for, in 1.25 ms units,
+// on connecting and again whenever the application asks for another
+// (pbdrv_bluetooth_request_connection_interval), and whether that new request
+// is still to go to the chip. It goes ahead of the next notification, from
+// the same task, so it never meets another command on the SPI link.
+static uint16_t conn_interval_wanted = 12;
+static bool conn_interval_asked;
 // Set while waiting for our reply to the central to go out, since only one
 // command can be queued at a time.
 static bool exchange_mtu_rsp_pending;
@@ -354,11 +364,44 @@ pbio_error_t pbdrv_bluetooth_stop_advertising_func(pbio_os_state_t *state, void 
     PBIO_OS_ASYNC_END(PBIO_SUCCESS);
 }
 
-uint16_t pbdrv_bluetooth_get_connection_interval(uint8_t *update_status) {
+void pbdrv_bluetooth_get_connection_parameters(uint16_t *interval, uint16_t *latency, uint16_t *timeout,
+    uint8_t *update_status) {
+    bool connected = conn_handle != NO_CONNECTION;
+    if (interval) {
+        *interval = connected ? conn_interval : 0;
+    }
+    if (latency) {
+        *latency = connected ? conn_latency : 0;
+    }
+    if (timeout) {
+        *timeout = connected ? conn_timeout : 0;
+    }
     if (update_status) {
         *update_status = conn_update_status;
     }
-    return conn_handle == NO_CONNECTION ? 0 : conn_interval;
+}
+
+void pbdrv_bluetooth_request_connection_interval(uint16_t interval) {
+    // Apple's rules for an accessory (Accessory Design Guidelines, section
+    // 57.6): at least 15 ms and a multiple of 15 ms. Up to 500 ms here, so the
+    // 5 s supervision timeout asked with it stays well above the interval.
+    interval = interval < 12 ? 12 : interval > 400 ? 400 : interval;
+    conn_interval_wanted = (uint16_t)(interval / 12 * 12);
+    conn_interval_asked = true;
+    pbio_os_request_poll();
+}
+
+// The connection parameter request for conn_interval_wanted: min and max both
+// 15 ms, or else the max 15 ms above the min, as Apple's rules want.
+static gapUpdateLinkParamReq_t conn_interval_request(void) {
+    gapUpdateLinkParamReq_t req = {
+        .connectionHandle = conn_handle,
+        .intervalMin = conn_interval_wanted,
+        .intervalMax = conn_interval_wanted == 12 ? 12 : conn_interval_wanted + 12,
+        .connLatency = 0,
+        .connTimeout = 500, // 500 * 10 ms = 5 s
+    };
+    return req;
 }
 
 uint16_t pbdrv_bluetooth_get_max_message_size(void) {
@@ -382,8 +425,18 @@ uint16_t pbdrv_bluetooth_get_max_message_size(void) {
 pbio_error_t pbdrv_bluetooth_send_pybricks_value_notification(pbio_os_state_t *state, const uint8_t *data, uint16_t size) {
 
     static attHandleValueNoti_t notification;
+    static gapUpdateLinkParamReq_t update;
 
     PBIO_OS_ASYNC_BEGIN(state);
+
+    // Movable Bricks: a new interval the application asked for goes first.
+    if (conn_interval_asked && conn_handle != NO_CONNECTION) {
+        conn_interval_asked = false;
+        update = conn_interval_request();
+        PBIO_OS_AWAIT_WHILE(state, write_xfer_size);
+        GAP_UpdateLinkParamReq(&update);
+        PBIO_OS_AWAIT_UNTIL(state, hci_command_status);
+    }
 
     notification.handle = pybricks_command_event_char_handle;
     notification.pValue = data;
@@ -1330,7 +1383,10 @@ static void handle_event(uint8_t *packet) {
                         conn_handle = (data[11] << 8) | data[10];
                         // GAP_LinkEstablished: connInterval follows the role byte.
                         conn_interval = pbio_get_uint16_le(&data[13]);
+                        conn_latency = pbio_get_uint16_le(&data[15]);
+                        conn_timeout = pbio_get_uint16_le(&data[17]);
                         conn_update_status = 0xFF;
+                        conn_interval_asked = false;
                         DBG("link: %04x", conn_handle);
                         // assume minimum MTU until we get an exchange MTU request
                         conn_mtu = ATT_MTU_SIZE;
@@ -1353,14 +1409,9 @@ static void handle_event(uint8_t *packet) {
                         // Movable Bricks: the hub never scans (the Mac connects
                         // to every device itself), and a command's trip to the
                         // hub is one connection event, so ask for the shortest
-                        // interval Apple allows, 15 ms, instead of 30-60 ms.
-                        gapUpdateLinkParamReq_t req = {
-                            .connectionHandle = conn_handle,
-                            .intervalMin = 12, // 12 * 1.25 ms = 15 ms
-                            .intervalMax = 12, // Apple allows min == max == 15 ms
-                            .connLatency = 0,
-                            .connTimeout = 500, // 500 * 10 ms = 5 s
-                        };
+                        // interval Apple allows, 15 ms, instead of 30-60 ms,
+                        // or the one the application asked for since.
+                        gapUpdateLinkParamReq_t req = conn_interval_request();
                         GAP_UpdateLinkParamReq(&req);
                     } else if (data[12] == GAP_PROFILE_CENTRAL) {
                         // we currently only allow connection to one LEGO Powered Up remote peripheral
@@ -1382,11 +1433,14 @@ static void handle_event(uint8_t *packet) {
 
                 case GAP_LINK_PARAM_UPDATE:
                     // GAP_LinkParamUpdate: status, connection handle, then the
-                    // interval now in force when the status is success.
+                    // interval, latency and timeout now in force when the
+                    // status is success.
                     if (connection_handle == conn_handle) {
                         conn_update_status = status;
                         if (status == 0) {
                             conn_interval = pbio_get_uint16_le(&data[5]);
+                            conn_latency = pbio_get_uint16_le(&data[7]);
+                            conn_timeout = pbio_get_uint16_le(&data[9]);
                         }
                     }
                     break;

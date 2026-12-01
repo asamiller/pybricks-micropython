@@ -95,15 +95,31 @@ bool pbdrv_bluetooth_hci_is_enabled(void);
 uint16_t pbdrv_bluetooth_get_max_message_size(void);
 
 /**
- * Gets the host link's connection interval as the link layer last said it.
+ * Gets the host link's connection parameters as the link layer last said them.
  *
- * Only the STM32 + CC2640 driver keeps it.
+ * Only the STM32 + CC2640 driver keeps them. Each is 0 with no host; any
+ * pointer may be NULL.
  *
+ * @param [out] interval        The interval in 1.25 ms units.
+ * @param [out] latency         The peripheral latency in connection events.
+ * @param [out] timeout         The supervision timeout in 10 ms units.
  * @param [out] update_status   The status of the latest connection parameter
- *                              update on this link, 0xFF before one; may be NULL.
- * @return                      The interval in 1.25 ms units, 0 with no host.
+ *                              update on this link, 0xFF before one.
  */
-uint16_t pbdrv_bluetooth_get_connection_interval(uint8_t *update_status);
+void pbdrv_bluetooth_get_connection_parameters(uint16_t *interval, uint16_t *latency, uint16_t *timeout,
+    uint8_t *update_status);
+
+/**
+ * Asks the host for a new connection interval, ahead of the next notification.
+ *
+ * Only the STM32 + CC2640 driver does. The interval is held to Apple's rules
+ * for an accessory (15 ms at least, a multiple of 15 ms) and to 500 ms at most;
+ * the host may grant another, which pbdrv_bluetooth_get_connection_parameters()
+ * then says.
+ *
+ * @param [in] interval         The interval in 1.25 ms units.
+ */
+void pbdrv_bluetooth_request_connection_interval(uint16_t interval);
 
 /**
  * Checks if the given peripheral is connected.
