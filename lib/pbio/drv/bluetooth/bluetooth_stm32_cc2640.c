@@ -123,12 +123,13 @@ static uint16_t conn_interval;
 static uint16_t conn_latency;
 static uint16_t conn_timeout;
 static uint8_t conn_update_status = 0xFF;
-// Movable Bricks: the interval the hub asks the central for, in 1.25 ms units,
-// on connecting and again whenever the application asks for another
-// (pbdrv_bluetooth_request_connection_interval), and whether that new request
+// Movable Bricks: the connection parameters the hub asks the central for (the
+// interval's min and max in 1.25 ms units, the latency, the timeout in 10 ms
+// units), on connecting and again whenever the application asks for others
+// (pbdrv_bluetooth_request_connection_parameters), and whether that new request
 // is still to go to the chip. It goes ahead of the next notification, from
 // the same task, so it never meets another command on the SPI link.
-static uint16_t conn_interval_wanted = 12;
+static uint16_t conn_wanted[4] = {12, 12, 0, 600};
 static bool conn_interval_asked;
 // Set while waiting for our reply to the central to go out, since only one
 // command can be queued at a time.
@@ -381,25 +382,25 @@ void pbdrv_bluetooth_get_connection_parameters(uint16_t *interval, uint16_t *lat
     }
 }
 
-void pbdrv_bluetooth_request_connection_interval(uint16_t interval) {
-    // Apple's rules for an accessory (Accessory Design Guidelines, section
-    // 57.6): at least 15 ms and a multiple of 15 ms. Up to 500 ms here, so the
-    // 5 s supervision timeout asked with it stays well above the interval.
-    interval = interval < 12 ? 12 : interval > 400 ? 400 : interval;
-    conn_interval_wanted = (uint16_t)(interval / 12 * 12);
+void pbdrv_bluetooth_request_connection_parameters(uint16_t interval_min, uint16_t interval_max, uint16_t latency,
+    uint16_t timeout) {
+    conn_wanted[0] = interval_min;
+    conn_wanted[1] = interval_max;
+    conn_wanted[2] = latency;
+    conn_wanted[3] = timeout;
     conn_interval_asked = true;
     pbio_os_request_poll();
 }
 
-// The connection parameter request for conn_interval_wanted: min and max both
-// 15 ms, or else the max 15 ms above the min, as Apple's rules want.
+// The connection parameter request the application asked for: by default
+// 15 ms, latency 0 and a 6 s supervision timeout, within Apple's rules.
 static gapUpdateLinkParamReq_t conn_interval_request(void) {
     gapUpdateLinkParamReq_t req = {
         .connectionHandle = conn_handle,
-        .intervalMin = conn_interval_wanted,
-        .intervalMax = conn_interval_wanted == 12 ? 12 : conn_interval_wanted + 12,
-        .connLatency = 0,
-        .connTimeout = 500, // 500 * 10 ms = 5 s
+        .intervalMin = conn_wanted[0],
+        .intervalMax = conn_wanted[1],
+        .connLatency = conn_wanted[2],
+        .connTimeout = conn_wanted[3],
     };
     return req;
 }
