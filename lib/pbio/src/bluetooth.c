@@ -385,6 +385,12 @@ pbio_error_t pbio_bluetooth_await_advertise_or_scan_command(pbio_os_state_t *sta
     return advertising_or_scan_err;
 }
 
+// Movable Bricks: the most event notifications sent one after another,
+// without the loop's 1 ms wait between them: a status report and a frame
+// application's three or four for one connection event. Each is still one
+// link layer packet long, the most the chip takes without hanging.
+#define PBDRV_BLUETOOTH_EVENT_DRAIN_MAX (4)
+
 static bool pbdrv_bluetooth_shutting_down;
 static pbio_os_timer_t pbdrv_bluetooth_shutting_down_watchdog;
 
@@ -443,10 +449,33 @@ init:
         // allows short stdout messages to be queued rather than sent separately.
         PBIO_OS_AWAIT_MS(state, &timer, 1);
 
-        // Send one event notification (status, stdout, ...)
+        // Send event notifications (status, stdout, ...). Movable Bricks: not
+        // one per millisecond but, once the wait above has let stdout gather,
+        // each next one as soon as it is ready, up to
+        // PBDRV_BLUETOOTH_EVENT_DRAIN_MAX in a row, so an application's
+        // several notifications for one connection event reach the chip
+        // within it. Status and stdout still go first at each pick, in
+        // pbsys_host_get_event_buf()'s order. An application that stages its
+        // next message only once the last went (pbsys_host_send_app_data())
+        // gets one turn to do so before the drain ends.
         static uint32_t *event_size;
         static uint8_t *event_buf;
-        if (can_send && pbsys_host_get_event_buf(PBSYS_HOST_TRANSPORT_TYPE_BLUETOOTH, &event_buf, &event_size)) {
+        static uint8_t drained;
+        for (drained = 0; drained < PBDRV_BLUETOOTH_EVENT_DRAIN_MAX; drained++) {
+            if (!can_send) {
+                break;
+            }
+            if (!pbsys_host_get_event_buf(PBSYS_HOST_TRANSPORT_TYPE_BLUETOOTH, &event_buf, &event_size)) {
+                if (drained == 0) {
+                    break;
+                }
+                pbio_os_request_poll();
+                PBIO_OS_AWAIT_ONCE(state);
+                if (!pbdrv_bluetooth_host_is_connected() ||
+                    !pbsys_host_get_event_buf(PBSYS_HOST_TRANSPORT_TYPE_BLUETOOTH, &event_buf, &event_size)) {
+                    break;
+                }
+            }
             PBIO_OS_AWAIT(state, &sub, pbdrv_bluetooth_send_pybricks_value_notification(&sub, event_buf, *event_size));
             *event_size = 0;
         }
