@@ -744,6 +744,23 @@ pbio_error_t pbio_port_set_mode(pbio_port_t *port, pbio_port_mode_t mode) {
     }
 }
 
+/**
+ * Movable Bricks: gets when the newest data of the LEGO UART device on a port
+ * arrived, the time of the sample pbio_port_get_telemetry() reports for it.
+ *
+ * @param [in]  index       The port's index.
+ * @param [out] time_us     When it arrived, by pbdrv_clock_get_us().
+ * @return                  ::PBIO_SUCCESS on success.
+ *                          ::PBIO_ERROR_NOT_SUPPORTED if the port has no LEGO UART device in its data phase.
+ */
+pbio_error_t pbio_port_get_data_time(uint8_t index, uint32_t *time_us) {
+    pbio_port_t *port = pbio_port_by_index(index);
+    if (!port || port->mode != PBIO_PORT_MODE_LEGO_DCM || !port->lump_dev) {
+        return PBIO_ERROR_NOT_SUPPORTED;
+    }
+    return pbio_port_lump_get_data_time(port->lump_dev, time_us) == PBIO_SUCCESS ? PBIO_SUCCESS : PBIO_ERROR_NOT_SUPPORTED;
+}
+
 pbsys_telemetry_error_t pbio_port_get_telemetry(uint8_t index, pbsys_telemetry_packet_t *tel, uint32_t *size) {
 
     pbio_port_t *port = pbio_port_by_index(index);

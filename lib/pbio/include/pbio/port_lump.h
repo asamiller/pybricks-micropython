@@ -78,6 +78,8 @@ pbio_error_t pbio_port_lump_set_mode(pbio_port_lump_dev_t *lump_dev, uint8_t mod
 
 pbio_error_t pbio_port_lump_get_data(pbio_port_lump_dev_t *lump_dev, uint8_t mode, void **data);
 
+pbio_error_t pbio_port_lump_get_data_time(pbio_port_lump_dev_t *lump_dev, uint32_t *time_us);
+
 pbio_error_t pbio_port_lump_set_mode_with_data(pbio_port_lump_dev_t *lump_dev, uint8_t mode, const void *data, uint8_t size);
 
 pbio_error_t pbio_port_lump_assert_type_id(pbio_port_lump_dev_t *lump_dev, lego_device_type_id_t *type_id);
@@ -113,6 +115,10 @@ static inline pbio_error_t pbio_port_lump_is_ready(pbio_port_lump_dev_t *lump_de
 }
 
 static inline pbio_error_t pbio_port_lump_set_mode(pbio_port_lump_dev_t *lump_dev, uint8_t mode) {
+    return PBIO_ERROR_NOT_SUPPORTED;
+}
+
+static inline pbio_error_t pbio_port_lump_get_data_time(pbio_port_lump_dev_t *lump_dev, uint32_t *time_us) {
     return PBIO_ERROR_NOT_SUPPORTED;
 }
 

@@ -536,6 +536,8 @@ static void pbio_port_lump_lump_parse_msg(pbio_port_lump_dev_t *lump_dev) {
             // Data is for requested mode.
             if (mode == lump_dev->mode_switch.desired_mode) {
                 memcpy(lump_dev->bin_data, lump_dev->rx_msg + 1, msg_size - 2);
+                // Movable Bricks: the sample's time, for its age.
+                lump_dev->data_time = pbdrv_clock_get_us();
 
                 if (lump_dev->mode != mode) {
                     // First time getting data in this mode, so register time.
@@ -1132,6 +1134,24 @@ pbio_error_t pbio_port_lump_get_data(pbio_port_lump_dev_t *lump_dev, uint8_t mod
 
     // Can only read if ready.
     *data = lump_dev->bin_data;
+    return pbio_port_lump_is_ready(lump_dev);
+}
+
+/**
+ * Movable Bricks: gets when the data that pbio_port_lump_get_data() gives
+ * arrived from the device.
+ *
+ * @param [in]  lump_dev    The LEGO UART device instance.
+ * @param [out] time_us     When it arrived, by pbdrv_clock_get_us().
+ * @return                  ::PBIO_SUCCESS on success.
+ *                          ::PBIO_ERROR_NO_DEV if the port does not have a device attached.
+ *                          ::PBIO_ERROR_AGAIN if the device is not ready for this operation.
+ */
+pbio_error_t pbio_port_lump_get_data_time(pbio_port_lump_dev_t *lump_dev, uint32_t *time_us) {
+    if (!lump_dev) {
+        return PBIO_ERROR_NO_DEV;
+    }
+    *time_us = lump_dev->data_time;
     return pbio_port_lump_is_ready(lump_dev);
 }
 

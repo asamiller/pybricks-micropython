@@ -164,6 +164,8 @@ struct _pbio_port_lump_dev_t {
     uint32_t err_count;
     /** Flag that indicates that good DATA lump_dev->msg has been received since last watchdog timeout. */
     bool data_rec;
+    /** Movable Bricks: when the newest DATA for the desired mode arrived (pbdrv_clock_get_us). */
+    uint32_t data_time;
     /** State of the particular device that is attached. */
     pbio_port_lump_device_state_t device;
     #if PBIO_CONFIG_PORT_LUMP_MODE_INFO
