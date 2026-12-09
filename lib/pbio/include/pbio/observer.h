@@ -61,8 +61,10 @@ typedef struct _pbio_observer_model_t {
     /**
      * How far (mdeg) a still motor's reading flickers, for a model with static
      * friction: a reading that leaves the one it stood at by more than this,
-     * in the direction of the push, says the motor has started to move. Zero:
-     * only a push past static friction does.
+     * in the direction of the push, says the motor has started to move, and
+     * one that stays within this of one reading for the differentiator's
+     * window while the model goes on more than twice this says it has
+     * stopped. Zero: only the push says either.
      */
     int32_t angle_flicker;
 } pbio_observer_model_t;
@@ -143,13 +145,16 @@ typedef struct _pbio_observer_t {
      */
     uint32_t stall_start;
     /**
-     * Whether static friction holds the model still, the reading then, and
+     * Whether static friction holds the model still; the reading it stands
+     * at, or while it moves the reading it last came within its flicker of;
      * the control periods since the reading was last within the model's
-     * flicker of it.
+     * flicker of it, or while it moves those it has stayed within it; and how
+     * far (mdeg) the model has gone while the reading stayed within it.
      */
     bool stuck;
     pbio_angle_t stuck_angle;
     int32_t stuck_periods;
+    int32_t still_travel;
     /**
      * Model parameters used by this model.
      */

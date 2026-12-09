@@ -44,6 +44,8 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     // Reset stall state.
     obs->stalled = false;
     obs->stuck = false;
+    obs->stuck_angle = *angle;
+    obs->still_travel = 0;
 
     // Reset position differentiator.
     pbio_differentiator_reset(&obs->differentiator, angle);
@@ -255,6 +257,39 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
             }
             coulomb_friction = pbio_observer_get_friction(obs, obs->speed, speed_push);
             torque = coulomb_friction;
+        }
+    }
+
+    // The reading also says when a motor the model has moving has stopped:
+    // a motor moving more than twice its flicker in the differentiator's
+    // window leaves its flicker of a reading within that window, so once its
+    // reading has stayed within its flicker of one reading for the window
+    // while the model went more than twice its flicker under a push static
+    // friction holds, the model stops on the reading and is held as above.
+    // Left to the model alone, a motor that stuck went on in the model at its
+    // slow friction, below the motor's, and the speed it gave the derivative
+    // was 20 to 85 deg/s on a shaft that stood for 200 to 450 ms.
+    if (held) {
+        obs->still_travel = 0;
+    } else if (m->angle_flicker) {
+        if (pbio_int_math_abs(pbio_angle_diff_mdeg(angle, &obs->stuck_angle)) > m->angle_flicker) {
+            obs->stuck_angle = *angle;
+            obs->stuck_periods = 0;
+            obs->still_travel = 0;
+        } else {
+            obs->stuck_periods++;
+            obs->still_travel += obs->speed * PBIO_CONFIG_CONTROL_LOOP_TIME_MS / 1000;
+        }
+        if (obs->stuck_periods >= PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE &&
+            pbio_int_math_abs(obs->still_travel) > 2 * m->angle_flicker &&
+            pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
+            held = true;
+            obs->speed = 0;
+            obs->angle = *angle;
+            obs->stuck = true;
+            obs->stuck_angle = *angle;
+            obs->stuck_periods = 0;
+            obs->still_travel = 0;
         }
     }
     if (!held) {
