@@ -506,7 +506,7 @@ static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
 
     // The left servo drives at a torque and speed of (average) + (difference).
     int32_t feed_forward_left = pbio_observer_get_feedforward_torque(
-        db->left->observer.model,
+        &db->left->observer,
         ref_distance.speed + ref_heading.speed, // left speed
         ref_distance.acceleration + ref_heading.acceleration); // left acceleration
     err = pbio_servo_actuate(db->left, PBIO_DCMOTOR_ACTUATION_TORQUE,
@@ -517,7 +517,7 @@ static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
 
     // The right servo drives at a torque and speed of (average) - (difference).
     int32_t feed_forward_right = pbio_observer_get_feedforward_torque(
-        db->right->observer.model,
+        &db->right->observer,
         ref_distance.speed - ref_heading.speed, // right speed
         ref_distance.acceleration - ref_heading.acceleration); // right acceleration
     return pbio_servo_actuate(db->right, PBIO_DCMOTOR_ACTUATION_TORQUE,

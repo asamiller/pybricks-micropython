@@ -92,7 +92,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         pbio_control_update(&srv->control, time_now, &state, &ref, &requested_actuation, &feedback_torque, &external_pause);
 
         // Get required feedforward torque for current reference
-        feedforward_torque = pbio_observer_get_feedforward_torque(srv->observer.model, ref.speed, ref.acceleration);
+        feedforward_torque = pbio_observer_get_feedforward_torque(&srv->observer, ref.speed, ref.acceleration);
 
         // HACK: Constrain total torque to respect temporary duty_cycle limit.
         // See https://github.com/pybricks/support/issues/1069.

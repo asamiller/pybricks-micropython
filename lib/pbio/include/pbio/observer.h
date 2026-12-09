@@ -42,6 +42,29 @@ typedef struct _pbio_observer_model_t {
     int32_t d_torque_d_speed;
     int32_t d_torque_d_acceleration;
     int32_t torque_friction;
+    /**
+     * Static friction (uNm): the torque a still motor holds against before it
+     * starts to move. Zero for a model with Coulomb friction alone, whose
+     * friction falls linearly to zero through standstill.
+     */
+    int32_t torque_friction_static;
+    /**
+     * Friction (uNm) just above standstill, for a model with static friction.
+     * From there it falls quadratically to torque_friction at speed_friction.
+     */
+    int32_t torque_friction_slow;
+    /**
+     * Speed (mdeg/s) from which the friction is torque_friction, for a model
+     * with static friction.
+     */
+    int32_t speed_friction;
+    /**
+     * How far (mdeg) a still motor's reading flickers, for a model with static
+     * friction: a reading that leaves the one it stood at by more than this,
+     * in the direction of the push, says the motor has started to move. Zero:
+     * only a push past static friction does.
+     */
+    int32_t angle_flicker;
 } pbio_observer_model_t;
 
 /**
@@ -120,6 +143,14 @@ typedef struct _pbio_observer_t {
      */
     uint32_t stall_start;
     /**
+     * Whether static friction holds the model still, the reading then, and
+     * the control periods since the reading was last within the model's
+     * flicker of it.
+     */
+    bool stuck;
+    pbio_angle_t stuck_angle;
+    int32_t stuck_periods;
+    /**
      * Model parameters used by this model.
      */
     const pbio_observer_model_t *model;
@@ -140,7 +171,7 @@ int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbi
 // Model conversion functions:
 
 int32_t pbio_observer_get_max_torque(void);
-int32_t pbio_observer_get_feedforward_torque(const pbio_observer_model_t *model, int32_t rate_ref, int32_t acceleration_ref);
+int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t rate_ref, int32_t acceleration_ref);
 int32_t pbio_observer_torque_to_voltage(const pbio_observer_model_t *model, int32_t desired_torque);
 int32_t pbio_observer_voltage_to_torque(const pbio_observer_model_t *model, int32_t voltage);
 
