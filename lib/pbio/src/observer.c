@@ -261,14 +261,19 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     }
 
     // The reading also says when a motor the model has moving has stopped:
-    // a motor moving more than twice its flicker in the differentiator's
-    // window leaves its flicker of a reading within that window, so once its
-    // reading has stayed within its flicker of one reading for the window
-    // while the model went more than twice its flicker under a push static
-    // friction holds, the model stops on the reading and is held as above.
-    // Left to the model alone, a motor that stuck went on in the model at its
-    // slow friction, below the motor's, and the speed it gave the derivative
-    // was 20 to 85 deg/s on a shaft that stood for 200 to 450 ms.
+    // a motor moving more than twice its flicker leaves its flicker of a
+    // reading, so once its reading has stayed within its flicker of one
+    // reading for 40 ms while the model went more than twice its flicker
+    // under a push static friction holds, the model stops on the reading and
+    // is held as above. Left to the model alone, a motor that stuck went on
+    // in the model at its slow friction, below the motor's, and the speed it
+    // gave the derivative was 20 to 85 deg/s on a shaft that stood for 200
+    // to 450 ms. Waiting out the differentiator's 100 ms window, a shaft that
+    // stuck was held under its breakaway for 60 to 80 ms by the derivative of
+    // the model's 75 to 96 deg/s and broke away before the stop came, so a
+    // drag followed at 60 deg/s stopped 4 times in 3 s; waiting 40 ms, it
+    // stopped none. Waiting 25 or 30 ms moved a hold's resting reading or a
+    // slow stream's trail out of bounds.
     if (held) {
         obs->still_travel = 0;
     } else if (m->angle_flicker) {
@@ -280,7 +285,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
             obs->stuck_periods++;
             obs->still_travel += obs->speed * PBIO_CONFIG_CONTROL_LOOP_TIME_MS / 1000;
         }
-        if (obs->stuck_periods >= PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE &&
+        if (obs->stuck_periods >= 40 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
             pbio_int_math_abs(obs->still_travel) > 2 * m->angle_flicker &&
             pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
             held = true;

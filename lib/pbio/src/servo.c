@@ -89,7 +89,28 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // Calculate feedback control signal
         pbio_dcmotor_actuation_t requested_actuation;
         bool external_pause = false;
-        pbio_control_update(&srv->control, time_now, &state, &ref, &requested_actuation, &feedback_torque, &external_pause);
+
+        // A motor static friction holds still cannot move while it is driven
+        // under that friction, so a reading within its flicker of the one it
+        // stood at is the reading's flicker, and control reads the motor
+        // where it stood. Read as it came, each flicker of a count turned the
+        // proportional term over, and a hold whose terms summed near zero
+        // turned its drive over 6 to 19 times a second. Driven past static
+        // friction, the motor may have broken away, and its first count is
+        // the first sign of it, so control reads it as it comes: held then, a
+        // stream's half-degree step slid on and stuck 1.1 degrees past it.
+        // The observer and every reader of the state keep the reading.
+        pbio_control_state_t state_read = state;
+        if (srv->observer.stuck &&
+            pbio_int_math_abs(pbio_angle_diff_mdeg(&state.position, &srv->observer.stuck_angle)) <= srv->observer.model->angle_flicker) {
+            pbio_dcmotor_actuation_t driven_by;
+            int32_t driven;
+            pbio_dcmotor_get_state(srv->dcmotor, &driven_by, &driven);
+            if (pbio_int_math_abs(driven) <= pbio_observer_torque_to_voltage(srv->observer.model, srv->observer.model->torque_friction_static)) {
+                state_read.position = srv->observer.stuck_angle;
+            }
+        }
+        pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque, &external_pause);
 
         // Get required feedforward torque for current reference
         feedforward_torque = pbio_observer_get_feedforward_torque(&srv->observer, ref.speed, ref.acceleration);
