@@ -27,6 +27,21 @@
 #define PRESCALE_VOLTAGE (178956)
 #define PRESCALE_TORQUE (2147)
 
+// The longest a motor the model took up from standstill is read at its
+// reference's speed (servo.c), in control periods: 250 ms. On the virtual
+// Technic and City hubs (2026-12-09) every such read ended by itself, the
+// model slowing to its reference, the reference stopping or the model held
+// again: within 30 ms in each of 12,403 slips of slow moves and strokes,
+// within 110 ms in each of 2,164 in the jitter check's motions on the bench's
+// plant and its varied ones (99.9 % within 55 ms), and within 25 ms under a
+// push along the motion of 0.6 to 3 V, below and above the shaft's breakaway.
+// Nothing else ends it while control runs, so a load that drove the shaft
+// along faster than its reference and kept the model faster, an arm going
+// down or a hand pushing it, would hide that overspeed from the derivative for
+// as long as it lasted. At more than twice the longest read, the bound gives
+// it back to the derivative after a quarter of a second.
+#define SLIP_PERIODS (250 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS)
+
 /**
  * Resets the observer to a new angle. Speed and current are reset to zero.
  *
@@ -47,7 +62,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->stuck_angle = *angle;
     obs->stuck_periods = 0;
     obs->still_travel = 0;
-    obs->slipping = false;
+    obs->slipping = 0;
 
     // Reset position differentiator.
     pbio_differentiator_reset(&obs->differentiator, angle);
@@ -251,7 +266,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         }
         if (moved && (moved > 0) == (speed_push > 0)) {
             held = false;
-            obs->slipping = true;
+            obs->slipping = SLIP_PERIODS;
             obs->angle = *angle;
             // Within the speeds the observer holds its own to (MAX_NUM_SPEED).
             obs->speed = pbio_int_math_clamp((moved - pbio_int_math_sign(moved) * m->angle_flicker) * 1000 /
@@ -306,7 +321,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     }
 
     if (held) {
-        obs->slipping = false;
+        obs->slipping = 0;
         int32_t torque_hold = pbio_int_math_mult_then_div(speed_push, -m->d_speed_d_torque, PRESCALE_TORQUE);
         obs->current = pbio_int_math_clamp(0 +
             PRESCALE_CURRENT * obs->current / m->d_current_d_current +

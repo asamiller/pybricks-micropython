@@ -125,14 +125,16 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // and none with it, and its varied plants 121 times and 3. Read so
         // only while the shaft was not past its reference by more than 0 to
         // 2.5 degrees, they did 1 to 13 times and 45 to 115: a slip's shaft
-        // is mostly past it when the model takes it up. Only a model with a
-        // flicker is taken up from standstill, so Pybricks' own run as before.
+        // is mostly past it when the model takes it up. It is read so for at
+        // most a quarter of a second (observer.c). Only a model with a flicker
+        // is taken up from standstill, so Pybricks' own run as before.
         if (srv->observer.slipping) {
+            srv->observer.slipping--;
             pbio_trajectory_reference_t ref_now;
             pbio_control_get_reference(&srv->control, time_now, &state, &ref_now);
             int32_t way = pbio_int_math_sign(ref_now.speed);
             if (!way || srv->observer.speed * way <= ref_now.speed * way) {
-                srv->observer.slipping = false;
+                srv->observer.slipping = 0;
             } else {
                 state_read.speed_estimate = ref_now.speed;
             }
@@ -197,6 +199,13 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
     // Update the state observer
     pbio_observer_update(&srv->observer, time_now, &state.position, applied_actuation, voltage);
+
+    // A slip the model took up while this servo's control was off, the motor
+    // coasting under a hand or driven by a drive base, is not read at the
+    // reference of a command that starts after it.
+    if (!pbio_control_is_active(&srv->control)) {
+        srv->observer.slipping = 0;
+    }
 
     return PBIO_SUCCESS;
 }

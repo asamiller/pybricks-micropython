@@ -158,10 +158,12 @@ typedef struct _pbio_observer_t {
     int32_t stuck_periods;
     int32_t still_travel;
     /**
-     * Whether the model took the motor up from standstill on its reading and
-     * no stop or slower reference has come since (see servo.c).
+     * The control periods left in which the servo's control may read the motor
+     * at its reference's speed, from when the model took it up from standstill
+     * on its reading (see servo.c); zero once a stop, a slower reference or the
+     * end of the servo's control has come.
      */
-    bool slipping;
+    uint8_t slipping;
     /**
      * Model parameters used by this model.
      */
