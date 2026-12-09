@@ -110,6 +110,33 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 state_read.position = srv->observer.stuck_angle;
             }
         }
+        // A motor the observer took up from standstill on its reading is read
+        // at its reference's speed while the model has it faster than that,
+        // the way the reference goes. The model takes it up at its reading's
+        // average speed from the last reading within its flicker, 135 to 140
+        // deg/s on a slip of the bench's 88013 whose shaft went 89, and the
+        // derivative of that drove the motor at its limit against the motion
+        // for a period: the shaft turned back 0.5 to 1.2 degrees while its
+        // command went on. Read at the reference's speed, the derivative lets
+        // the slip be until the model has slowed to the reference, and the
+        // position error alone acts on a shaft the slip took past it. On the
+        // virtual Technic and City hubs (2026-12-09) the jitter check's
+        // motions turned the true shaft back 0.3 degrees 10 times without it
+        // and none with it, and its varied plants 121 times and 3. Read so
+        // only while the shaft was not past its reference by more than 0 to
+        // 2.5 degrees, they did 1 to 13 times and 45 to 115: a slip's shaft
+        // is mostly past it when the model takes it up. Only a model with a
+        // flicker is taken up from standstill, so Pybricks' own run as before.
+        if (srv->observer.slipping) {
+            pbio_trajectory_reference_t ref_now;
+            pbio_control_get_reference(&srv->control, time_now, &state, &ref_now);
+            int32_t way = pbio_int_math_sign(ref_now.speed);
+            if (!way || srv->observer.speed * way <= ref_now.speed * way) {
+                srv->observer.slipping = false;
+            } else {
+                state_read.speed_estimate = ref_now.speed;
+            }
+        }
         pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque, &external_pause);
 
         // Get required feedforward torque for current reference

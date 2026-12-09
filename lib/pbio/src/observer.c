@@ -47,6 +47,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->stuck_angle = *angle;
     obs->stuck_periods = 0;
     obs->still_travel = 0;
+    obs->slipping = false;
 
     // Reset position differentiator.
     pbio_differentiator_reset(&obs->differentiator, angle);
@@ -250,6 +251,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         }
         if (moved && (moved > 0) == (speed_push > 0)) {
             held = false;
+            obs->slipping = true;
             obs->angle = *angle;
             // Within the speeds the observer holds its own to (MAX_NUM_SPEED).
             obs->speed = pbio_int_math_clamp((moved - pbio_int_math_sign(moved) * m->angle_flicker) * 1000 /
@@ -304,6 +306,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     }
 
     if (held) {
+        obs->slipping = false;
         int32_t torque_hold = pbio_int_math_mult_then_div(speed_push, -m->d_speed_d_torque, PRESCALE_TORQUE);
         obs->current = pbio_int_math_clamp(0 +
             PRESCALE_CURRENT * obs->current / m->d_current_d_current +
