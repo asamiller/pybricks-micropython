@@ -176,8 +176,10 @@ void pbio_control_get_reference(pbio_control_t *ctl, uint32_t time_now, const pb
 static int32_t pbio_control_get_pid_kp(const pbio_control_settings_t *settings, int32_t position_error, int32_t target_error, int32_t abs_command_speed) {
 
     // Reduced kp values are only needed for some motors under slow speed
-    // conditions. For everything else, use the default kp value.
-    if (abs_command_speed >= settings->pid_kp_low_speed_threshold || position_error == 0) {
+    // conditions. For everything else, use the default kp value. A kp of zero
+    // is zero at every error: below, it makes both saturation errors zero, so
+    // a target error of zero would divide by the zero span between them.
+    if (abs_command_speed >= settings->pid_kp_low_speed_threshold || position_error == 0 || settings->pid_kp == 0) {
         return settings->pid_kp;
     }
 
