@@ -41,6 +41,7 @@
 // as long as it lasted. At more than twice the longest read, the bound gives
 // it back to the derivative after a quarter of a second.
 #define SLIP_PERIODS (250 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS)
+_Static_assert(SLIP_PERIODS <= UINT8_MAX, "the observer's slipping counts SLIP_PERIODS in a uint8_t");
 
 /**
  * Resets the observer to a new angle. Speed and current are reset to zero.
@@ -241,6 +242,22 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     // angle and speed stay as they are, and the current follows the voltage.
     bool held = m->torque_friction_static && obs->speed == 0 &&
         pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque);
+
+    // Driven by a drive base, a model with a flicker that static friction
+    // held moves only once its reading takes it up (below), however hard the
+    // drive pushes. A drive base has no integral, and its derivative takes the
+    // model's speed. A slow drive's 88013 moves by sticking and slipping, and
+    // left to the push the model left each stop at 30 deg/s and ran on at 22
+    // to 23 under the 0.7 V on which the shaft went 10, so the derivative
+    // braked the pair to a lag it kept at its end. On the virtual Technic and
+    // City hubs (2026-12-09) the 72 motors of 36 slow drives of two 88013s, at
+    // 10 and 15 deg/s, rested 5.29 degrees from their targets on average, 48
+    // more than 3 and the worst 9.18; held until their readings moved, 0.84,
+    // none and 2.95. A servo's own control has an integral and runs as before,
+    // and so does every model without a flicker, Pybricks' own among them.
+    if (obs->driven && m->angle_flicker && obs->stuck && obs->speed == 0) {
+        held = true;
+    }
 
     // The reading says when a motor held still starts to move: once it leaves
     // the reading it stood at by more than its flicker, in the push's

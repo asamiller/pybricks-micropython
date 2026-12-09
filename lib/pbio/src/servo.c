@@ -197,7 +197,9 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         pbio_logger_add_row(&srv->log, log_data);
     }
 
-    // Update the state observer
+    // Update the state observer, which a drive base drives while this servo's
+    // own control is off (observer.c).
+    srv->observer.driven = pbio_parent_exists(&srv->parent) && !pbio_control_is_active(&srv->control);
     pbio_observer_update(&srv->observer, time_now, &state.position, applied_actuation, voltage);
 
     // A slip the model took up while this servo's control was off, the motor

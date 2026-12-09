@@ -165,6 +165,12 @@ typedef struct _pbio_observer_t {
      */
     uint8_t slipping;
     /**
+     * Whether a drive base drives the motor, its servo's own control off
+     * (see servo.c): a model with a flicker that static friction holds then
+     * moves only on its reading.
+     */
+    bool driven;
+    /**
      * Model parameters used by this model.
      */
     const pbio_observer_model_t *model;
