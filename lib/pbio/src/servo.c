@@ -76,8 +76,8 @@ int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t spee
 
 // A stepped encoder may only advance once in several samples.
 // Correct half the position residual and 14% of its one-period
-// speed, limited to 8 deg/s. Use 10% on a slow pair (wheel_estimate
-// also uses recent travel) or near a gently slowing reference, where
+// speed, limited to 8 deg/s. Use 10% when also reading recent
+// travel or near a gently slowing reference, where
 // a full correction can drive the shaft past the end of the ramp.
 // Leave breakaway and slip to the model.
 void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state, bool reduced_gain) {
@@ -143,7 +143,7 @@ int32_t pbio_servo_blend_speed(pbio_observer_t *o, int32_t estimate, int32_t cei
     // through 150 ms with the shaft still. Blend in one fifth of
     // the last five ticks' speed. A 0.4 deg step in 25 ms
     // then contributes about 3 deg/s. Correct only this feedback
-    // sample, keeping the observer and the push checks above intact.
+    // sample, keeping the observer and push checks intact.
     int32_t recent;
     if (!o->slipping && !o->stuck &&
         pbio_differentiator_get_speed(&o->differentiator, PBIO_SERVO_SHORT_WINDOW_MS, &recent) == PBIO_SUCCESS &&
@@ -191,6 +191,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         bool target = srv->control.status & PBIO_CONTROL_STATUS_TARGET;
         bool slow = false;
         bool cruising = false;
+        bool short_window = false;
         if ((srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker) {
             pbio_control_get_reference(&srv->control, time_now, &state, &ref);
             o->profile = ref.speed && pbio_int_math_abs(ref.speed) < o->model->speed_friction;
@@ -203,13 +204,27 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 gap <= 2000;
             if (slow) {
                 bool near_stop = decel && gap <= 1000 && pbio_int_math_abs(ref.speed) < PBIO_CONTROL_PROFILE_SPEED;
-                pbio_servo_correct_speed(srv, &state, near_stop);
+                // Use the slow pair's feedback when the reference
+                // travels at least a degree in the full speed window
+                // but at most one encoder step in five ticks. Only
+                // do this on plans that can regain speed that quickly.
+                // Trajectory acceleration is in deg/s², speed in mdeg/s.
+                cruising = pbio_control_type_is_time(&srv->control) && !ref.acceleration;
+                int32_t speed = pbio_int_math_abs(ref.speed);
+                short_window = cruising && speed <= PBIO_SERVO_SHORT_WINDOW_SPEED &&
+                    speed >= 1000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS) &&
+                    speed <= pbio_int_math_abs(srv->control.trajectory.a0) * PBIO_SERVO_SHORT_WINDOW_MS;
+                // With less than one step per short window, keep the
+                // full position correction until the long measurement
+                // shows forward travel. Otherwise an unmoving shaft
+                // can look like a moving one for over 100 ms.
+                bool unresolved = speed < PBIO_SERVO_SHORT_WINDOW_SPEED && pbio_int_math_sign(ref.speed) * state.speed <= 0;
+                pbio_servo_correct_speed(srv, &state, near_stop || (short_window && !unresolved));
                 // At 70-100 deg/s the encoder can step almost every
                 // tick. A correction of up to 8 deg/s in one tick can
                 // reverse the bridge. Keep the full correction in the
                 // observer for the next prediction. Use the prediction
                 // for damping on this tick of a constant-speed run.
-                cruising = pbio_control_type_is_time(&srv->control) && !ref.acceleration;
                 if (cruising && pbio_int_math_abs(ref.speed) >= PBIO_CONTROL_PROFILE_SPEED) {
                     state.speed_estimate = predicted;
                 }
@@ -296,15 +311,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
-            // A single 88013 count can span the entire short window.
-            // Use the same feedback as a slow pair if the count is
-            // visible over the full speed window and the plan can
-            // regain cruise speed in five ticks. Keep gentle plans
-            // on the longer estimate through the transition to a stop.
-            int32_t speed = pbio_int_math_abs(ref.speed);
-            if (cruising && speed <= PBIO_SERVO_SHORT_WINDOW_SPEED &&
-                speed >= o->model->angle_flicker * 1000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS) &&
-                speed <= pbio_int_math_abs(srv->control.trajectory.a0) * PBIO_SERVO_SHORT_WINDOW_MS) {
+            if (short_window) {
                 state_read.speed_estimate = pbio_servo_blend_speed(o, state_read.speed_estimate, ceiling);
             }
             // A slow descent can stall just below breakaway. When
