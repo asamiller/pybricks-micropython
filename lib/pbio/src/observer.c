@@ -63,6 +63,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->stuck_angle = *angle;
     obs->stuck_periods = 0;
     obs->still_travel = 0;
+    obs->steady = false;
     obs->slipping = 0;
 
     // Reset position differentiator.
@@ -193,6 +194,15 @@ static int32_t pbio_observer_get_friction(const pbio_observer_t *obs, int32_t sp
     if (speed_abs >= m->speed_friction) {
         return sign * m->torque_friction;
     }
+    if (obs->steady && m->speed_friction == 100000) {
+        // Fraction of the rise above Coulomb friction in thousandths at
+        // 10 deg/s intervals, from the measured 40 deg/s Stribeck fit.
+        // At 25 deg/s the parabola underestimates friction by 60 mV.
+        static const uint16_t fall[] = {1000, 939, 779, 570, 368, 210, 105, 47, 18, 6, 2};
+        int32_t i = speed_abs / 10000;
+        int32_t scale = fall[i] + (fall[i + 1] - fall[i]) * (speed_abs % 10000) / 10000;
+        return sign * (m->torque_friction + (m->torque_friction_slow - m->torque_friction) * scale / 1000);
+    }
     int32_t fall = (m->speed_friction - speed_abs) * 1000 / m->speed_friction;
     return sign * (m->torque_friction + (m->torque_friction_slow - m->torque_friction) * fall / 1000 * fall / 1000);
 }
@@ -321,8 +331,11 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
             obs->stuck_periods++;
             obs->still_travel += obs->speed * PBIO_CONFIG_CONTROL_LOOP_TIME_MS / 1000;
         }
+        // At 25 deg/s the model travels exactly two flicker widths in
+        // 40 ms. During a steady ramp allow a count of uncertainty before
+        // declaring it stopped. A false stop restarts the breakaway push.
         if (obs->stuck_periods >= 40 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
-            pbio_int_math_abs(obs->still_travel) > 2 * m->angle_flicker &&
+            pbio_int_math_abs(obs->still_travel) > (obs->steady ? 3 : 2) * m->angle_flicker &&
             pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
             held = true;
             obs->speed = 0;

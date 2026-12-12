@@ -237,6 +237,7 @@ static int32_t pbio_control_get_pid_kp(const pbio_control_settings_t *settings, 
  * @param [out]  control          The control output, which is the actuation payload (control units).
  * @param [inout] external_pause  Whether to force the controller to pause using external information (in), and
  *                                whether the controller still needs pausing according to its own state (out).
+ * @param [in] steady_feedforward Feedforward torque for a steady, low-speed reference, zero otherwise.
  */
 void pbio_control_update(
     pbio_control_t *ctl,
@@ -245,7 +246,8 @@ void pbio_control_update(
     pbio_trajectory_reference_t *ref,
     pbio_dcmotor_actuation_t *actuation,
     int32_t *control,
-    bool *external_pause) {
+    bool *external_pause,
+    int32_t steady_feedforward) {
 
     // Get reference signals at the reference time point in the trajectory.
     // This compensates for any time we may have spent pausing when the motor was stalled.
@@ -284,6 +286,17 @@ void pbio_control_update(
     int32_t torque_proportional = pbio_control_settings_mul_by_gain(position_error_used, pid_kp);
     int32_t torque_derivative = pbio_control_settings_mul_by_gain(speed_error, ctl->settings.pid_kd);
     int32_t torque_integral = pbio_control_settings_mul_by_gain(integral_error, ctl->settings.pid_ki);
+
+    // Don't let derivative noise from a stepped encoder cancel more than
+    // half the feedforward on a steady ramp. Only reduce the opposing D
+    // term. Never force motion against a position or integral correction.
+    if (steady_feedforward) {
+        int32_t way = pbio_int_math_sign(ref->speed);
+        if (way * steady_feedforward > 0 && way * torque_derivative < 0) {
+            int32_t margin = steady_feedforward / 2 + torque_proportional + torque_integral;
+            torque_derivative = pbio_int_math_clamp(torque_derivative, pbio_int_math_max(0, way * margin));
+        }
+    }
 
     // Total torque signal, capped by the actuation limit
     int32_t torque = pbio_int_math_clamp(torque_proportional + torque_integral + torque_derivative, ctl->settings.actuation_max_temporary);
@@ -424,6 +437,7 @@ void pbio_control_update(
  * @param [in]  ctl         Control status structure.
  */
 void pbio_control_stop(pbio_control_t *ctl) {
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY, false);
     ctl->type = PBIO_CONTROL_TYPE_NONE;
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_COMPLETE, true);
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STALLED, false);
@@ -446,6 +460,8 @@ static void pbio_control_set_control_type(pbio_control_t *ctl, uint32_t time_now
         pbio_control_stop(ctl);
         return;
     }
+
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY, false);
 
     // Set on completion action for this maneuver.
     ctl->on_completion = on_completion;

@@ -123,6 +123,8 @@ typedef enum {
     PBIO_CONTROL_STATUS_STALLED  = 1 << 0,
     /** The control objective is complete/achieved. */
     PBIO_CONTROL_STATUS_COMPLETE = 1 << 1,
+    /** Use low-speed feedback on this position plan only. */
+    PBIO_CONTROL_STATUS_STEADY = 1 << 2,
 } pbio_control_status_flag_t;
 
 /**
@@ -186,7 +188,8 @@ void pbio_control_update(
     pbio_trajectory_reference_t *ref,
     pbio_dcmotor_actuation_t *actuation,
     int32_t *control,
-    bool *external_pause);
+    bool *external_pause,
+    int32_t steady_feedforward);
 
 // Control status checks:
 

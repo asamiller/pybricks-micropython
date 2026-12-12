@@ -90,6 +90,27 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         pbio_dcmotor_actuation_t requested_actuation;
         bool external_pause = false;
 
+        // A stepped encoder may only advance once in several samples.
+        // Correct half the position residual and 14% of its one-period
+        // speed, limited to 8 deg/s. Leave breakaway and slip to the model.
+        pbio_observer_t *o = &srv->observer;
+        o->steady = (srv->control.status & PBIO_CONTROL_STATUS_STEADY) && o->model->angle_flicker;
+        bool slow = false;
+        if (o->steady) {
+            pbio_control_get_reference(&srv->control, time_now, &state, &ref);
+            slow = ref.speed && pbio_int_math_abs(ref.speed) < 40000 &&
+                pbio_int_math_abs(ref.acceleration) <= 1000000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
+                pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
+            if (slow && !o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
+                int32_t error = pbio_angle_diff_mdeg(&state.position, &o->angle);
+                if (pbio_int_math_abs(error) < 1500) {
+                    pbio_angle_add_mdeg(&o->angle, error / 2);
+                    o->speed += pbio_int_math_clamp(error * 28, 8000);
+                    state.speed_estimate = o->speed;
+                }
+            }
+        }
+
         // A motor static friction holds still cannot move while it is driven
         // under that friction, so a reading within its flicker of the one it
         // stood at is the reading's flicker, and control reads the motor
@@ -139,10 +160,19 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 state_read.speed_estimate = ref_now.speed;
             }
         }
-        pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque, &external_pause);
+        // A numeric derivative spans 100 ms. Check the current model too,
+        // so a sudden push need not wait for the full window.
+        bool limit_d = slow && pbio_int_math_abs(state.speed) < 70000 &&
+            pbio_int_math_abs(state.speed_estimate) < 70000;
+        if (limit_d) {
+            feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
+        }
+        pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque,
+            &external_pause, feedforward_torque);
 
-        // Get required feedforward torque for current reference
-        feedforward_torque = pbio_observer_get_feedforward_torque(&srv->observer, ref.speed, ref.acceleration);
+        if (!limit_d) {
+            feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
+        }
 
         // HACK: Constrain total torque to respect temporary duty_cycle limit.
         // See https://github.com/pybricks/support/issues/1069.
@@ -201,6 +231,8 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
     // own control is off (observer.c).
     srv->observer.driven = pbio_parent_exists(&srv->parent) && !pbio_control_is_active(&srv->control);
     pbio_observer_update(&srv->observer, time_now, &state.position, applied_actuation, voltage);
+
+    srv->observer.steady = false;
 
     // A slip the model took up while this servo's control was off, the motor
     // coasting under a hand or driven by a drive base, is not read at the

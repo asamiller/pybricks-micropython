@@ -475,14 +475,14 @@ static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
     int32_t distance_torque;
     pbio_dcmotor_actuation_t distance_actuation;
     bool distance_external_pause = db->control_paused;
-    pbio_control_update(&db->control_distance, time_now, &state_distance, &ref_distance, &distance_actuation, &distance_torque, &distance_external_pause);
+    pbio_control_update(&db->control_distance, time_now, &state_distance, &ref_distance, &distance_actuation, &distance_torque, &distance_external_pause, 0);
 
     // Get reference and torque signals for heading control.
     pbio_trajectory_reference_t ref_heading;
     int32_t heading_torque;
     pbio_dcmotor_actuation_t heading_actuation;
     bool heading_external_pause = db->control_paused;
-    pbio_control_update(&db->control_heading, time_now, &state_heading, &ref_heading, &heading_actuation, &heading_torque, &heading_external_pause);
+    pbio_control_update(&db->control_heading, time_now, &state_heading, &ref_heading, &heading_actuation, &heading_torque, &heading_external_pause, 0);
 
     // If either controller is paused, pause both.
     db->control_paused = distance_external_pause || heading_external_pause;
