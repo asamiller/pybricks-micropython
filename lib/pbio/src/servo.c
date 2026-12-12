@@ -97,6 +97,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // Correct half the position residual and 14% of its one-period
         // speed, limited to 8 deg/s. Leave breakaway and slip to the model.
         pbio_observer_t *o = &srv->observer;
+        int32_t predicted = state.speed_estimate;
         bool slow = false;
         if ((srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker) {
             pbio_control_get_reference(&srv->control, time_now, &state, &ref);
@@ -181,13 +182,19 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // of variation at each end of the window. Use the command speed
         // so a faster plan passing through this range keeps its damping.
         int32_t ceiling = PBIO_CONTROL_PROFILE_SPEED;
+        int32_t estimate = state.speed_estimate;
         if (slow && pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling) {
+            // A count correction took a 62 deg/s prediction over 70
+            // while measured speed was below 50. Judge overspeed by
+            // the prediction and measurement independently. The PID
+            // still uses the corrected estimate.
+            estimate = predicted;
             int32_t margin = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
             ceiling = pbio_int_math_min(o->model->speed_friction,
                 pbio_int_math_max(ceiling, pbio_int_math_abs(ref.speed) + margin));
         }
         bool limit_d = slow && pbio_int_math_abs(state.speed) < ceiling &&
-            pbio_int_math_abs(state.speed_estimate) < ceiling;
+            pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
         }
