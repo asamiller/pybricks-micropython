@@ -451,8 +451,10 @@ int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t
 
     // With static friction, half the friction the model gives the motor where
     // it is: its static friction while it stands still, less as it speeds up.
-    // A reference slower than FEEDFORWARD_FRICTION_SPEED asks for a share of it
-    // in proportion, so one coming to rest does not push at the breakaway.
+    // Normally taper below FEEDFORWARD_FRICTION_SPEED to avoid pushing
+    // at breakaway. A moving profile can spend much of a slow ease below
+    // that speed. Compensate through the last moving tick, then let the
+    // controller hold or release without friction feedforward.
     if (model->torque_friction_static) {
         int32_t friction = obs->speed == 0 ? model->torque_friction_static : pbio_int_math_abs(pbio_observer_get_friction(obs, obs->speed, 0));
         int32_t rate_abs = pbio_int_math_abs(rate_ref);
@@ -462,8 +464,7 @@ int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t
         // the measured motor, enough to miss a passive landing.
         if (obs->profile) {
             friction_compensation_torque = pbio_observer_get_friction(obs, rate_ref, 0);
-        }
-        if (rate_abs < FEEDFORWARD_FRICTION_SPEED) {
+        } else if (rate_abs < FEEDFORWARD_FRICTION_SPEED) {
             friction_compensation_torque = friction_compensation_torque / 100 * (rate_abs * 100 / FEEDFORWARD_FRICTION_SPEED);
         }
     }

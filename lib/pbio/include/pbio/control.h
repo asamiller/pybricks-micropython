@@ -28,6 +28,9 @@
 // Number of values per row when control data logger is active.
 #define PBIO_CONTROL_LOGGER_NUM_COLS (12)
 
+// Nominal speed below which a profiled servo limits derivative feedback (mdeg/s).
+#define PBIO_CONTROL_PROFILE_SPEED (70000)
+
 /**
  * Actions to be taken when a control command completes.
  */
@@ -123,7 +126,7 @@ typedef enum {
     PBIO_CONTROL_STATUS_STALLED  = 1 << 0,
     /** The control objective is complete/achieved. */
     PBIO_CONTROL_STATUS_COMPLETE = 1 << 1,
-    /** Follow a low-speed position reference with friction feedforward. */
+    /** Follow a low-speed reference with friction feedforward. */
     PBIO_CONTROL_STATUS_PROFILE = 1 << 2,
 } pbio_control_status_flag_t;
 

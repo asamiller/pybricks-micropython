@@ -163,10 +163,31 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 state_read.speed_estimate = ref_now.speed;
             }
         }
+        // A hand pushing a running motor ahead can also make the
+        // observer predict underspeed as the controller cuts drive.
+        // When position and measured speed agree on overspeed, do not
+        // let that prediction command more drive against the correction.
+        if (o->profile && pbio_control_type_is_time(&srv->control)) {
+            int32_t way = pbio_int_math_sign(ref.speed);
+            if (way * pbio_angle_diff_mdeg(&state.position, &ref.position) > 2000 &&
+                way * state.speed > way * ref.speed && way * state_read.speed_estimate < way * ref.speed) {
+                state_read.speed_estimate = ref.speed;
+            }
+        }
         // A numeric derivative spans 100 ms. Check the current model too,
         // so a sudden push need not wait for the full window.
-        bool limit_d = slow && pbio_int_math_abs(state.speed) < 70000 &&
-            pbio_int_math_abs(state.speed_estimate) < 70000;
+        // At 60 deg/s one extra encoder count in that window reads as
+        // 70, cutting drive for a tick. For a slow cruise allow one count
+        // of variation at each end of the window. Use the command speed
+        // so a faster plan passing through this range keeps its damping.
+        int32_t ceiling = PBIO_CONTROL_PROFILE_SPEED;
+        if (slow && pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling) {
+            int32_t margin = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
+            ceiling = pbio_int_math_min(o->model->speed_friction,
+                pbio_int_math_max(ceiling, pbio_int_math_abs(ref.speed) + margin));
+        }
+        bool limit_d = slow && pbio_int_math_abs(state.speed) < ceiling &&
+            pbio_int_math_abs(state.speed_estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
         }
