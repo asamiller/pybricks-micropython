@@ -217,19 +217,37 @@ static int32_t pbio_observer_get_friction(const pbio_observer_t *obs, int32_t sp
 // for another breakaway push. Recover the speed over the stop window
 // only if the latest step, the model and both successive long windows
 // agree on direction. A lone step after a standstill is still flicker.
-static int32_t wheel_speed_at_stop(pbio_observer_t *obs, int32_t previous_speed) {
+static int32_t wheel_speed_at_stop(pbio_observer_t *obs, int32_t previous_speed, int32_t speed_push) {
+    const pbio_observer_model_t *m = obs->model;
+    pbio_differentiator_t *dif = &obs->differentiator;
     int32_t direction = pbio_int_math_sign(obs->speed);
     int32_t window_ms = PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
-    int32_t step, recent;
-    if (obs->driven && obs->profile && direction * previous_speed > 0 &&
-        direction * obs->speed_numeric > 0 && direction * obs->speed_numeric <= obs->model->angle_flicker * 1000 / window_ms &&
-        pbio_differentiator_get_speed(&obs->differentiator, PBIO_CONFIG_CONTROL_LOOP_TIME_MS, &step) == PBIO_SUCCESS &&
-        direction * step > 0 &&
-        pbio_differentiator_get_speed(&obs->differentiator, STOP_WINDOW_MS, &recent) == PBIO_SUCCESS &&
-        direction * recent > 0) {
-        return recent;
+    if (!obs->driven || !obs->profile || direction * previous_speed <= 0 ||
+        direction * obs->speed_numeric <= 0 || direction * obs->speed_numeric > m->angle_flicker * 1000 / window_ms ||
+        direction * dif->history[dif->index] <= 0) {
+        return 0;
     }
-    return 0;
+
+    // Require enough speed to cross the full flicker band in the stop
+    // window, or enough torque to keep a slow wheel moving. Otherwise a
+    // false restart on one wheel can make a turn chatter through its hold.
+    int32_t friction = pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_slow / m->d_speed_d_torque);
+    if (direction * obs->speed <= 2 * m->angle_flicker * 1000 / STOP_WINDOW_MS && direction * speed_push <= friction) {
+        return 0;
+    }
+
+    int32_t recent;
+    if (pbio_differentiator_get_speed(dif, STOP_WINDOW_MS, &recent) != PBIO_SUCCESS || direction * recent <= 0) {
+        return 0;
+    }
+    // The same net count can come from repeated reversals. Allow one
+    // excursion out and back plus a step in the direction of travel.
+    int32_t travel = 0;
+    for (int i = 0; i < STOP_WINDOW_MS / PBIO_CONFIG_CONTROL_LOOP_TIME_MS; i++) {
+        int index = (dif->index + PBIO_CONFIG_DIFFERENTIATOR_BUFFER_SIZE - i) % PBIO_CONFIG_DIFFERENTIATOR_BUFFER_SIZE;
+        travel += pbio_int_math_abs(dif->history[index]);
+    }
+    return travel <= 3 * m->angle_flicker ? recent : 0;
 }
 
 /**
@@ -388,7 +406,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
             held = true;
             // End the prediction on the measured angle and balance the
             // applied torque for this tick. Resume from measured motion.
-            obs->speed = wheel_speed_at_stop(obs, previous_speed);
+            obs->speed = wheel_speed_at_stop(obs, previous_speed, speed_push);
             obs->angle = *angle;
             obs->stuck = obs->speed == 0;
             obs->stuck_angle = *angle;
