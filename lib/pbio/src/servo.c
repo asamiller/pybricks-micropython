@@ -142,12 +142,16 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
         pbio_observer_t *o = &srv->observer;
         int32_t predicted = state.speed_estimate;
+        bool target = srv->control.status & PBIO_CONTROL_STATUS_TARGET;
         bool slow = false;
         if ((srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker) {
             pbio_control_get_reference(&srv->control, time_now, &state, &ref);
             o->profile = ref.speed && pbio_int_math_abs(ref.speed) < o->model->speed_friction;
+            // On the curved approach to a target, allow up to 5 deg/s
+            // change per tick. A cruise allows 1. Keep full damping
+            // during a rapid start or a large position error.
             slow = o->profile &&
-                pbio_int_math_abs(ref.acceleration) <= 1000000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
+                pbio_int_math_abs(ref.acceleration) <= (target ? 5000000 : 1000000) / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
                 pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
             if (slow) {
                 pbio_servo_correct_speed(srv, &state);
@@ -204,7 +208,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // so a faster plan passing through this range keeps its damping.
         int32_t ceiling = PBIO_CONTROL_PROFILE_SPEED;
         int32_t estimate = state.speed_estimate;
-        if (slow && pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling) {
+        if (slow && (target || pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling)) {
             // A count correction took a 62 deg/s prediction over 70
             // while measured speed was below 50. Judge overspeed by
             // the prediction and measurement independently. The PID
@@ -212,7 +216,11 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             estimate = predicted;
             ceiling = pbio_servo_profile_ceiling(o, ref.speed);
         }
-        bool limit_d = slow && pbio_int_math_abs(state.speed) < ceiling &&
+        // A target slows continuously. The measured average can still
+        // include the peak from 100 ms ago. Allow it up to the edge of
+        // the friction fit. Keep the tighter check on current prediction.
+        int32_t measured_limit = (srv->control.status & PBIO_CONTROL_STATUS_TAPER) ? o->model->speed_friction : ceiling;
+        bool limit_d = slow && pbio_int_math_abs(state.speed) < measured_limit &&
             pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);

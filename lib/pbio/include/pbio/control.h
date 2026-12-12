@@ -128,6 +128,10 @@ typedef enum {
     PBIO_CONTROL_STATUS_COMPLETE = 1 << 1,
     /** Follow a low-speed reference with friction feedforward. */
     PBIO_CONTROL_STATUS_PROFILE = 1 << 2,
+    /** The profiled reference follows a spring toward a single target. */
+    PBIO_CONTROL_STATUS_TARGET = 1 << 3,
+    /** The spring is slowing down, even if a rounded replan is flat. */
+    PBIO_CONTROL_STATUS_TAPER = 1 << 4,
 } pbio_control_status_flag_t;
 
 /**
