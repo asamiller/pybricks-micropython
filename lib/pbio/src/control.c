@@ -444,7 +444,7 @@ void pbio_control_update(
  * @param [in]  ctl         Control status structure.
  */
 void pbio_control_stop(pbio_control_t *ctl) {
-    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY | PBIO_CONTROL_STATUS_PROFILE, false);
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_PROFILE, false);
     ctl->type = PBIO_CONTROL_TYPE_NONE;
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_COMPLETE, true);
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STALLED, false);
@@ -468,7 +468,7 @@ static void pbio_control_set_control_type(pbio_control_t *ctl, uint32_t time_now
         return;
     }
 
-    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY | PBIO_CONTROL_STATUS_PROFILE, false);
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_PROFILE, false);
 
     // Set on completion action for this maneuver.
     ctl->on_completion = on_completion;

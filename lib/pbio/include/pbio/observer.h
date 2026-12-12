@@ -170,8 +170,6 @@ typedef struct _pbio_observer_t {
      * moves only on its reading.
      */
     bool driven;
-    /** Use measured low-speed friction for this servo update. */
-    bool steady;
     /** Compensate friction at the planned speed during this update. */
     bool profile;
     /**

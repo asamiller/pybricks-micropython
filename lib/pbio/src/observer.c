@@ -63,7 +63,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->stuck_angle = *angle;
     obs->stuck_periods = 0;
     obs->still_travel = 0;
-    obs->steady = obs->profile = false;
+    obs->profile = false;
     obs->slipping = 0;
 
     // Reset position differentiator.
@@ -194,7 +194,7 @@ static int32_t pbio_observer_get_friction(const pbio_observer_t *obs, int32_t sp
     if (speed_abs >= m->speed_friction) {
         return sign * m->torque_friction;
     }
-    if (obs->steady && m->speed_friction == 100000) {
+    if (obs->profile && m->speed_friction == 100000) {
         // Fraction of the rise above Coulomb friction in thousandths at
         // 10 deg/s intervals, from the measured 40 deg/s Stribeck fit.
         // At 25 deg/s the parabola underestimates friction by 60 mV.
@@ -335,7 +335,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         // 40 ms. During a steady ramp allow a count of uncertainty before
         // declaring it stopped. A false stop restarts the breakaway push.
         if (obs->stuck_periods >= 40 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
-            pbio_int_math_abs(obs->still_travel) > (obs->steady ? 3 : 2) * m->angle_flicker &&
+            pbio_int_math_abs(obs->still_travel) > (obs->profile ? 3 : 2) * m->angle_flicker &&
             pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
             held = true;
             obs->speed = 0;
