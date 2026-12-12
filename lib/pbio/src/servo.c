@@ -175,6 +175,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         bool decel = srv->control.status & PBIO_CONTROL_STATUS_DECEL;
         bool target = srv->control.status & PBIO_CONTROL_STATUS_TARGET;
         bool slow = false;
+        bool cruising = false;
         if ((srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker) {
             pbio_control_get_reference(&srv->control, time_now, &state, &ref);
             o->profile = ref.speed && pbio_int_math_abs(ref.speed) < o->model->speed_friction;
@@ -188,6 +189,15 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             if (slow) {
                 bool near_stop = decel && gap <= 1000 && pbio_int_math_abs(ref.speed) < PBIO_CONTROL_PROFILE_SPEED;
                 pbio_servo_correct_speed(srv, &state, near_stop);
+                // At 70-100 deg/s the encoder can step almost every
+                // tick. A correction of up to 8 deg/s in one tick can
+                // reverse the bridge. Keep the full correction in the
+                // observer for the next prediction. Use the prediction
+                // for damping on this tick of a constant-speed run.
+                cruising = pbio_control_type_is_time(&srv->control) && !ref.acceleration;
+                if (cruising && pbio_int_math_abs(ref.speed) >= PBIO_CONTROL_PROFILE_SPEED) {
+                    state.speed_estimate = predicted;
+                }
             }
         }
 
@@ -241,11 +251,10 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // so a faster plan passing through this range keeps its damping.
         int32_t ceiling = PBIO_CONTROL_PROFILE_SPEED;
         int32_t estimate = state.speed_estimate;
-        if (slow && (target || pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling)) {
+        if (slow && (target || cruising || pbio_trajectory_get_abs_command_speed(&srv->control.trajectory) < ceiling)) {
             // A count correction took a 62 deg/s prediction over 70
             // while measured speed was below 50. Judge overspeed by
-            // the prediction and measurement independently. The PID
-            // still uses the corrected estimate.
+            // the prediction and measurement independently.
             estimate = predicted;
             // On a stop from 99 deg/s the measured average can still
             // read 100. Keep both counts of margin through deceleration
@@ -839,10 +848,20 @@ static pbio_error_t pbio_servo_run_time_common(pbio_servo_t *srv, int32_t speed,
     }
 
     // At 200 deg/s^2 a spurious -4 deg/s starts a forward run
-    // with 20 ms in reverse. Keep the measured position and the
-    // observer's feedback intact. Active plans use their reference.
+    // with 20 ms in reverse. Active plans use their reference.
     if (!pbio_control_is_active(&srv->control) && state.speed && pbio_servo_idle(srv, &state)) {
         state.speed = 0;
+        // When even the whole acceleration ramp (v²/2a) fits
+        // within one encoder step, avoid anchoring the cruise to
+        // the same flicker that gave the false speed. Leave live
+        // feedback and the observer's state unchanged.
+        int32_t v = pbio_control_settings_app_to_ctl(&srv->control.settings, speed);
+        int32_t flicker = srv->observer.model->angle_flicker;
+        if ((int64_t)v * v <= 2LL * flicker * srv->control.settings.acceleration &&
+            srv->observer.stuck && !state.speed_estimate &&
+            pbio_int_math_abs(pbio_angle_diff_mdeg(&state.position, &state.position_estimate)) <= flicker) {
+            state.position = state.position_estimate;
+        }
     }
 
     // Start a timed maneuver.

@@ -224,6 +224,8 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     // Update numerical derivative as speed sanity check.
     obs->speed_numeric = pbio_differentiator_update_and_get_speed(&obs->differentiator, angle);
 
+    // Include the first driven tick after a full idle speed window.
+    bool was_idle = obs->idle_samples >= PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE;
     if (voltage != 0) {
         obs->idle_samples = 0;
     } else if (obs->idle_samples < PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE) {
@@ -297,6 +299,16 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         } else {
             moved = pbio_angle_diff_mdeg(angle, &obs->stuck_angle);
             obs->stuck_periods++;
+            // Two idle readings on opposite sides of the estimated
+            // angle can be 0.8 degrees apart. Treating that as a slip
+            // starts a stationary motor at 60 deg/s in the model.
+            // Recenter only when both are within the model's flicker.
+            if (was_idle && pbio_int_math_abs(moved) > m->angle_flicker &&
+                pbio_int_math_abs(pbio_angle_diff_mdeg(angle, &obs->angle)) <= m->angle_flicker &&
+                pbio_int_math_abs(pbio_angle_diff_mdeg(&obs->stuck_angle, &obs->angle)) <= m->angle_flicker) {
+                obs->stuck_angle = obs->angle;
+                moved = 0;
+            }
             if (pbio_int_math_abs(moved) <= m->angle_flicker) {
                 obs->stuck_periods = 0;
                 moved = 0;
