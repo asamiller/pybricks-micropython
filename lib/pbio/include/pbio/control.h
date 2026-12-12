@@ -136,6 +136,8 @@ typedef enum {
     PBIO_CONTROL_STATUS_DECEL = 1 << 5,
     /** A planned cruise with active position control at the endpoint. */
     PBIO_CONTROL_STATUS_CRUISE = 1 << 6,
+    /** Account for encoder sample age on a fast position trajectory. */
+    PBIO_CONTROL_STATUS_SAMPLE_LEAD = 1 << 7,
 } pbio_control_status_flag_t;
 
 /**

@@ -325,6 +325,22 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 feedforward_torque += pbio_int_math_sign(ref.speed) * gap / (overspeed ? 2 : 4);
             }
         }
+        // A count sampled once per control period can be almost a tick
+        // old. At 400 deg/s that is 2 degrees. Predict half a period
+        // only for the speed above the friction range that the encoder,
+        // observer and trajectory all agree on. A stop, slip or reversal
+        // removes the lead. Leave the observer and reported angle alone.
+        if ((srv->control.status & PBIO_CONTROL_STATUS_SAMPLE_LEAD) && !o->slipping && !o->stuck) {
+            pbio_control_get_reference(&srv->control, time_now, &state, &ref);
+            int32_t way = pbio_int_math_sign(ref.speed);
+            int32_t common = pbio_int_math_min(pbio_int_math_abs(ref.speed),
+                pbio_int_math_min(way * state.speed, way * predicted));
+            if (common > o->model->speed_friction) {
+                int32_t lead = (common - o->model->speed_friction) * PBIO_CONFIG_CONTROL_LOOP_TIME_MS / 2000;
+                pbio_angle_add_mdeg(&state_read.position, way * lead);
+            }
+        }
+
         pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque,
             &external_pause, feedforward_torque, limit_d && target && pbio_servo_sliding_ahead(o, &state, &ref));
 
