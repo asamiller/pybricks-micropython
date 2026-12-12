@@ -208,6 +208,30 @@ static int32_t pbio_observer_get_friction(const pbio_observer_t *obs, int32_t sp
     return sign * (m->torque_friction + (m->torque_friction_slow - m->torque_friction) * fall / 1000 * fall / 1000);
 }
 
+// The same interval is used to detect a stop and measure any remaining
+// motion within the encoder's flicker.
+#define STOP_WINDOW_MS 40
+
+// On a slow drive a wheel can advance by just one count as the model
+// exhausts its travel allowance. Resetting its speed to zero then asks
+// for another breakaway push. Recover the speed over the stop window
+// only if the latest step, the model and both successive long windows
+// agree on direction. A lone step after a standstill is still flicker.
+static int32_t wheel_speed_at_stop(pbio_observer_t *obs, int32_t previous_speed) {
+    int32_t direction = pbio_int_math_sign(obs->speed);
+    int32_t window_ms = PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+    int32_t step, recent;
+    if (obs->driven && obs->profile && direction * previous_speed > 0 &&
+        direction * obs->speed_numeric > 0 && direction * obs->speed_numeric <= obs->model->angle_flicker * 1000 / window_ms &&
+        pbio_differentiator_get_speed(&obs->differentiator, PBIO_CONFIG_CONTROL_LOOP_TIME_MS, &step) == PBIO_SUCCESS &&
+        direction * step > 0 &&
+        pbio_differentiator_get_speed(&obs->differentiator, STOP_WINDOW_MS, &recent) == PBIO_SUCCESS &&
+        direction * recent > 0) {
+        return recent;
+    }
+    return 0;
+}
+
 /**
  * Predicts next system state and corrects the model using a measurement.
  *
@@ -222,6 +246,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     const pbio_observer_model_t *m = obs->model;
 
     // Update numerical derivative as speed sanity check.
+    int32_t previous_speed = obs->speed_numeric;
     obs->speed_numeric = pbio_differentiator_update_and_get_speed(&obs->differentiator, angle);
 
     // Include the first driven tick after a full idle speed window.
@@ -357,13 +382,15 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         // At 25 deg/s the model travels exactly two flicker widths in
         // 40 ms. During a steady ramp allow a count of uncertainty before
         // declaring it stopped. A false stop restarts the breakaway push.
-        if (obs->stuck_periods >= 40 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
+        if (obs->stuck_periods >= STOP_WINDOW_MS / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
             pbio_int_math_abs(obs->still_travel) > (obs->profile ? 3 : 2) * m->angle_flicker &&
             pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
             held = true;
-            obs->speed = 0;
+            // End the prediction on the measured angle and balance the
+            // applied torque for this tick. Resume from measured motion.
+            obs->speed = wheel_speed_at_stop(obs, previous_speed);
             obs->angle = *angle;
-            obs->stuck = true;
+            obs->stuck = obs->speed == 0;
             obs->stuck_angle = *angle;
             obs->stuck_periods = 0;
             obs->still_travel = 0;
