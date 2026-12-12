@@ -95,10 +95,15 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // speed, limited to 8 deg/s. Leave breakaway and slip to the model.
         pbio_observer_t *o = &srv->observer;
         o->steady = (srv->control.status & PBIO_CONTROL_STATUS_STEADY) && o->model->angle_flicker;
+        o->profile = (srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker;
+        o->steady |= o->profile;
         bool slow = false;
         if (o->steady) {
             pbio_control_get_reference(&srv->control, time_now, &state, &ref);
-            slow = ref.speed && pbio_int_math_abs(ref.speed) < 40000 &&
+            if (o->profile && (!ref.speed || pbio_int_math_abs(ref.speed) >= o->model->speed_friction)) {
+                o->steady = o->profile = false;
+            }
+            slow = ref.speed && pbio_int_math_abs(ref.speed) < (o->profile ? o->model->speed_friction : 40000) &&
                 pbio_int_math_abs(ref.acceleration) <= 1000000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
                 pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
             if (slow && !o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
@@ -232,7 +237,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
     srv->observer.driven = pbio_parent_exists(&srv->parent) && !pbio_control_is_active(&srv->control);
     pbio_observer_update(&srv->observer, time_now, &state.position, applied_actuation, voltage);
 
-    srv->observer.steady = false;
+    srv->observer.steady = srv->observer.profile = false;
 
     // A slip the model took up while this servo's control was off, the motor
     // coasting under a hand or driven by a drive base, is not read at the

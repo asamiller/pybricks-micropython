@@ -292,6 +292,13 @@ void pbio_control_update(
     // term. Never force motion against a position or integral correction.
     if (steady_feedforward) {
         int32_t way = pbio_int_math_sign(ref->speed);
+        // A false standstill would otherwise command a full restart while
+        // the shaft is already accelerating. Bound the derivative's forward
+        // push as well, leaving position feedback to overcome a real load.
+        if ((ctl->status & PBIO_CONTROL_STATUS_PROFILE) && way * torque_derivative > 0) {
+            int32_t margin = steady_feedforward - torque_proportional - torque_integral;
+            torque_derivative = pbio_int_math_clamp(torque_derivative, pbio_int_math_max(0, way * margin));
+        }
         if (way * steady_feedforward > 0 && way * torque_derivative < 0) {
             int32_t margin = steady_feedforward / 2 + torque_proportional + torque_integral;
             torque_derivative = pbio_int_math_clamp(torque_derivative, pbio_int_math_max(0, way * margin));
@@ -437,7 +444,7 @@ void pbio_control_update(
  * @param [in]  ctl         Control status structure.
  */
 void pbio_control_stop(pbio_control_t *ctl) {
-    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY, false);
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY | PBIO_CONTROL_STATUS_PROFILE, false);
     ctl->type = PBIO_CONTROL_TYPE_NONE;
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_COMPLETE, true);
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STALLED, false);
@@ -461,7 +468,7 @@ static void pbio_control_set_control_type(pbio_control_t *ctl, uint32_t time_now
         return;
     }
 
-    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY, false);
+    pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STEADY | PBIO_CONTROL_STATUS_PROFILE, false);
 
     // Set on completion action for this maneuver.
     ctl->on_completion = on_completion;

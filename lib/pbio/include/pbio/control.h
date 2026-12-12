@@ -125,6 +125,8 @@ typedef enum {
     PBIO_CONTROL_STATUS_COMPLETE = 1 << 1,
     /** Use low-speed feedback on this position plan only. */
     PBIO_CONTROL_STATUS_STEADY = 1 << 2,
+    /** Follow a planned low-speed stroke with friction feedforward. */
+    PBIO_CONTROL_STATUS_PROFILE = 1 << 3,
 } pbio_control_status_flag_t;
 
 /**

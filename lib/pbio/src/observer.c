@@ -63,7 +63,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->stuck_angle = *angle;
     obs->stuck_periods = 0;
     obs->still_travel = 0;
-    obs->steady = false;
+    obs->steady = obs->profile = false;
     obs->slipping = 0;
 
     // Reset position differentiator.
@@ -457,6 +457,12 @@ int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t
         int32_t friction = obs->speed == 0 ? model->torque_friction_static : pbio_int_math_abs(pbio_observer_get_friction(obs, obs->speed, 0));
         int32_t rate_abs = pbio_int_math_abs(rate_ref);
         friction_compensation_torque = friction / 2 * pbio_int_math_sign(rate_ref);
+        // A planned ramp supplies the speed in advance. Leaving half the
+        // moving friction to position feedback costs about a degree on
+        // the measured motor, enough to miss a passive landing.
+        if (obs->profile) {
+            friction_compensation_torque = pbio_observer_get_friction(obs, rate_ref, 0);
+        }
         if (rate_abs < FEEDFORWARD_FRICTION_SPEED) {
             friction_compensation_torque = friction_compensation_torque / 100 * (rate_abs * 100 / FEEDFORWARD_FRICTION_SPEED);
         }
