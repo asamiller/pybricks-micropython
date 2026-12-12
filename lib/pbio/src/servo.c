@@ -65,24 +65,28 @@ bool pbio_servo_update_loop_is_running(pbio_servo_t *srv) {
 }
 
 // Allow one count at each end of the speed window on a slow cruise.
-int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t speed) {
+static int32_t profile_speed_limit(int32_t speed) {
     int32_t margin = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
-    return pbio_int_math_min(observer->model->speed_friction,
-        pbio_int_math_max(PBIO_CONTROL_PROFILE_SPEED, pbio_int_math_abs(speed) + margin));
+    return pbio_int_math_max(PBIO_CONTROL_PROFILE_SPEED, pbio_int_math_abs(speed) + margin);
+}
+
+int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t speed) {
+    return pbio_int_math_min(observer->model->speed_friction, profile_speed_limit(speed));
 }
 
 // A stepped encoder may only advance once in several samples.
 // Correct half the position residual and 14% of its one-period
-// speed, limited to 8 deg/s. On a slow pair, use 10% since
-// wheel_estimate also uses the last 25 ms of encoder travel.
+// speed, limited to 8 deg/s. Use 10% on a slow pair (wheel_estimate
+// also uses recent travel) or near a gently slowing reference, where
+// a full correction can drive the shaft past the end of the ramp.
 // Leave breakaway and slip to the model.
-void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state, bool slow_pair) {
+void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state, bool reduced_gain) {
     pbio_observer_t *o = &srv->observer;
     if (!o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
         int32_t error = pbio_angle_diff_mdeg(&state->position, &o->angle);
         if (pbio_int_math_abs(error) < 1500) {
             pbio_angle_add_mdeg(&o->angle, error / 2);
-            o->speed += pbio_int_math_clamp(error * (slow_pair ? 20 : 28), 8000);
+            o->speed += pbio_int_math_clamp(error * (reduced_gain ? 20 : 28), 8000);
             state->speed_estimate = o->speed;
         }
     }
@@ -125,6 +129,15 @@ static bool pbio_servo_sliding_ahead(pbio_observer_t *o, const pbio_control_stat
         direction * recent > 2 * flicker * 1000 / recent_ms;
 }
 
+static bool stopping_short(pbio_observer_t *o, const pbio_control_state_t *state, const pbio_trajectory_reference_t *ref) {
+    const int32_t window = 5 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+    int32_t recent;
+    return !o->slipping && o->stuck_periods >= 4 &&
+        pbio_int_math_abs(ref->speed) < o->model->angle_flicker * 1000 / window &&
+        pbio_int_math_sign(ref->speed) * pbio_angle_diff_mdeg(&ref->position, &state->position) > 0 &&
+        pbio_differentiator_get_speed(&o->differentiator, window, &recent) == PBIO_SUCCESS && recent == 0;
+}
+
 static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
     // Get current time
@@ -159,6 +172,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
         pbio_observer_t *o = &srv->observer;
         int32_t predicted = state.speed_estimate;
+        bool decel = srv->control.status & PBIO_CONTROL_STATUS_DECEL;
         bool target = srv->control.status & PBIO_CONTROL_STATUS_TARGET;
         bool slow = false;
         if ((srv->control.status & PBIO_CONTROL_STATUS_PROFILE) && o->model->angle_flicker) {
@@ -167,11 +181,13 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             // On the curved approach to a target, allow up to 5 deg/s
             // change per tick. A cruise allows 1. Keep full damping
             // during a rapid start or a large position error.
+            int32_t gap = pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position));
             slow = o->profile &&
                 pbio_int_math_abs(ref.acceleration) <= (target ? 5000000 : 1000000) / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
-                pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
+                gap <= 2000;
             if (slow) {
-                pbio_servo_correct_speed(srv, &state, false);
+                bool near_stop = decel && gap <= 1000 && pbio_int_math_abs(ref.speed) < PBIO_CONTROL_PROFILE_SPEED;
+                pbio_servo_correct_speed(srv, &state, near_stop);
             }
         }
 
@@ -231,7 +247,10 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             // the prediction and measurement independently. The PID
             // still uses the corrected estimate.
             estimate = predicted;
-            ceiling = pbio_servo_profile_ceiling(o, ref.speed);
+            // On a stop from 99 deg/s the measured average can still
+            // read 100. Keep both counts of margin through deceleration
+            // while the reference itself stays inside the friction fit.
+            ceiling = decel ? profile_speed_limit(ref.speed) : pbio_servo_profile_ceiling(o, ref.speed);
         }
         // A target slows continuously. The measured average can still
         // include the peak from 100 ms ago. Allow it up to the edge of
@@ -241,6 +260,13 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
+            // A slow descent can stall just below breakaway. On a
+            // quiet encoder, add a quarter of the gap to static friction
+            // only while behind, below one flicker width per window.
+            if (decel && stopping_short(o, &state, &ref)) {
+                int32_t gap = o->model->torque_friction_static - o->model->torque_friction_slow;
+                feedforward_torque += pbio_int_math_sign(ref.speed) * gap / 4;
+            }
         }
         pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque,
             &external_pause, feedforward_torque, limit_d && target && pbio_servo_sliding_ahead(o, &state, &ref));

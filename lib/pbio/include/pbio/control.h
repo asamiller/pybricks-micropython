@@ -132,6 +132,8 @@ typedef enum {
     PBIO_CONTROL_STATUS_TARGET = 1 << 3,
     /** The reference is slowing down, even if a rounded replan is flat. */
     PBIO_CONTROL_STATUS_TAPER = 1 << 4,
+    /** A gentle run down to zero speed and hold. */
+    PBIO_CONTROL_STATUS_DECEL = 1 << 5,
 } pbio_control_status_flag_t;
 
 /**
