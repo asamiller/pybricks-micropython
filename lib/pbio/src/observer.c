@@ -265,7 +265,11 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     // more than 3 and the worst 9.18; held until their readings moved, 0.84,
     // none and 2.95. A servo's own control has an integral and runs as before,
     // and so does every model without a flicker, Pybricks' own among them.
-    if (obs->driven && m->angle_flicker && obs->stuck && obs->speed == 0) {
+    // A profiled wheel uses the same measured moving friction and
+    // encoder correction as an individual servo. Let its model break
+    // away on torque, even before the first count. Still holds keep
+    // waiting for measured motion.
+    if (obs->driven && !obs->profile && m->angle_flicker && obs->stuck && obs->speed == 0) {
         held = true;
     }
 

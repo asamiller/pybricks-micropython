@@ -64,6 +64,50 @@ bool pbio_servo_update_loop_is_running(pbio_servo_t *srv) {
     return srv->run_update_loop;
 }
 
+// Allow one count at each end of the speed window on a slow cruise.
+int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t speed) {
+    int32_t margin = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
+    return pbio_int_math_min(observer->model->speed_friction,
+        pbio_int_math_max(PBIO_CONTROL_PROFILE_SPEED, pbio_int_math_abs(speed) + margin));
+}
+
+// A stepped encoder may only advance once in several samples.
+// Correct half the position residual and 14% of its one-period
+// speed, limited to 8 deg/s. Leave breakaway and slip to the model.
+void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state) {
+    pbio_observer_t *o = &srv->observer;
+    if (!o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
+        int32_t error = pbio_angle_diff_mdeg(&state->position, &o->angle);
+        if (pbio_int_math_abs(error) < 1500) {
+            pbio_angle_add_mdeg(&o->angle, error / 2);
+            o->speed += pbio_int_math_clamp(error * 28, 8000);
+            state->speed_estimate = o->speed;
+        }
+    }
+}
+
+// A motor static friction holds still cannot move while it is driven
+// under that friction, so a reading within its flicker of the one it
+// stood at is the reading's flicker, and control reads the motor
+// where it stood. Read as it came, each flicker of a count turned the
+// proportional term over, and a hold whose terms summed near zero
+// turned its drive over 6 to 19 times a second. Driven past static
+// friction, the motor may have broken away, and its first count is
+// the first sign of it, so control reads it as it comes: held then, a
+// stream's half-degree step slid on and stuck 1.1 degrees past it.
+// The observer and every reader of the state keep the reading.
+void pbio_servo_filter_still(pbio_servo_t *srv, pbio_control_state_t *state) {
+    if (srv->observer.stuck &&
+        pbio_int_math_abs(pbio_angle_diff_mdeg(&state->position, &srv->observer.stuck_angle)) <= srv->observer.model->angle_flicker) {
+        pbio_dcmotor_actuation_t driven_by;
+        int32_t driven;
+        pbio_dcmotor_get_state(srv->dcmotor, &driven_by, &driven);
+        if (pbio_int_math_abs(driven) <= pbio_observer_torque_to_voltage(srv->observer.model, srv->observer.model->torque_friction_static)) {
+            state->position = srv->observer.stuck_angle;
+        }
+    }
+}
+
 static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
     // Get current time
@@ -83,8 +127,11 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
     int32_t feedback_torque = 0;
     int32_t feedforward_torque = 0;
 
-    // A previous update can return early on an actuation error.
-    srv->observer.profile = false;
+    // The drive base runs before its two observers. Retain the profile
+    // it chose for this tick only while it owns the motor.
+    if (!pbio_parent_exists(&srv->parent) || pbio_control_is_active(&srv->control)) {
+        srv->observer.profile = false;
+    }
 
     // Check if a control update is needed
     if (pbio_control_is_active(&srv->control)) {
@@ -93,9 +140,6 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         pbio_dcmotor_actuation_t requested_actuation;
         bool external_pause = false;
 
-        // A stepped encoder may only advance once in several samples.
-        // Correct half the position residual and 14% of its one-period
-        // speed, limited to 8 deg/s. Leave breakaway and slip to the model.
         pbio_observer_t *o = &srv->observer;
         int32_t predicted = state.speed_estimate;
         bool slow = false;
@@ -105,36 +149,13 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             slow = o->profile &&
                 pbio_int_math_abs(ref.acceleration) <= 1000000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
                 pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
-            if (slow && !o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
-                int32_t error = pbio_angle_diff_mdeg(&state.position, &o->angle);
-                if (pbio_int_math_abs(error) < 1500) {
-                    pbio_angle_add_mdeg(&o->angle, error / 2);
-                    o->speed += pbio_int_math_clamp(error * 28, 8000);
-                    state.speed_estimate = o->speed;
-                }
+            if (slow) {
+                pbio_servo_correct_speed(srv, &state);
             }
         }
 
-        // A motor static friction holds still cannot move while it is driven
-        // under that friction, so a reading within its flicker of the one it
-        // stood at is the reading's flicker, and control reads the motor
-        // where it stood. Read as it came, each flicker of a count turned the
-        // proportional term over, and a hold whose terms summed near zero
-        // turned its drive over 6 to 19 times a second. Driven past static
-        // friction, the motor may have broken away, and its first count is
-        // the first sign of it, so control reads it as it comes: held then, a
-        // stream's half-degree step slid on and stuck 1.1 degrees past it.
-        // The observer and every reader of the state keep the reading.
         pbio_control_state_t state_read = state;
-        if (srv->observer.stuck &&
-            pbio_int_math_abs(pbio_angle_diff_mdeg(&state.position, &srv->observer.stuck_angle)) <= srv->observer.model->angle_flicker) {
-            pbio_dcmotor_actuation_t driven_by;
-            int32_t driven;
-            pbio_dcmotor_get_state(srv->dcmotor, &driven_by, &driven);
-            if (pbio_int_math_abs(driven) <= pbio_observer_torque_to_voltage(srv->observer.model, srv->observer.model->torque_friction_static)) {
-                state_read.position = srv->observer.stuck_angle;
-            }
-        }
+        pbio_servo_filter_still(srv, &state_read);
         // A motor the observer took up from standstill on its reading is read
         // at its reference's speed while the model has it faster than that,
         // the way the reference goes. The model takes it up at its reading's
@@ -189,9 +210,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             // the prediction and measurement independently. The PID
             // still uses the corrected estimate.
             estimate = predicted;
-            int32_t margin = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
-            ceiling = pbio_int_math_min(o->model->speed_friction,
-                pbio_int_math_max(ceiling, pbio_int_math_abs(ref.speed) + margin));
+            ceiling = pbio_servo_profile_ceiling(o, ref.speed);
         }
         bool limit_d = slow && pbio_int_math_abs(state.speed) < ceiling &&
             pbio_int_math_abs(estimate) < ceiling;

@@ -117,11 +117,12 @@ static void drivebase_adopt_settings(pbio_control_settings_t *s_distance, pbio_c
  * Get the physical and estimated state of a drivebase in units of control.
  *
  * @param [in]  db              The drivebase instance
+ * @param [in]  feedback        Apply encoder correction in the control loop only.
  * @param [out] state_distance  Physical and estimated state of the distance based on motor angles.
  * @param [out] state_heading   Physical and estimated state of the heading based on motor angles.
  * @return                      Error code.
  */
-static pbio_error_t pbio_drivebase_get_state_via_motors(pbio_drivebase_t *db, pbio_control_state_t *state_distance, pbio_control_state_t *state_heading) {
+static pbio_error_t pbio_drivebase_get_state_via_motors(pbio_drivebase_t *db, bool feedback, pbio_control_state_t *state_distance, pbio_control_state_t *state_heading) {
 
     // Get left servo state
     pbio_control_state_t state_left;
@@ -135,6 +136,21 @@ static pbio_error_t pbio_drivebase_get_state_via_motors(pbio_drivebase_t *db, pb
     err = pbio_servo_get_state_control(db->right, &state_right);
     if (err != PBIO_SUCCESS) {
         return err;
+    }
+
+    // Filter only the feedback copy, once per tick. A state query or a
+    // new command must neither change the estimator nor hide a reading.
+    if (feedback) {
+        if (db->left->observer.profile) {
+            pbio_servo_correct_speed(db->left, &state_left);
+        } else {
+            pbio_servo_filter_still(db->left, &state_left);
+        }
+        if (db->right->observer.profile) {
+            pbio_servo_correct_speed(db->right, &state_right);
+        } else {
+            pbio_servo_filter_still(db->right, &state_right);
+        }
     }
 
     // Take average to get distance state
@@ -157,14 +173,15 @@ static pbio_error_t pbio_drivebase_get_state_via_motors(pbio_drivebase_t *db, pb
  * Get the physical and estimated state of a drivebase in units of control.
  *
  * @param [in]  db              The drivebase instance
+ * @param [in]  feedback        Apply encoder correction in the control loop only.
  * @param [out] state_distance  Physical and estimated state of the distance.
  * @param [out] state_heading   Physical and estimated state of the heading.
  * @return                      Error code.
  */
-static pbio_error_t pbio_drivebase_get_state_control(pbio_drivebase_t *db, pbio_control_state_t *state_distance, pbio_control_state_t *state_heading) {
+static pbio_error_t pbio_drivebase_get_state_control(pbio_drivebase_t *db, bool feedback, pbio_control_state_t *state_distance, pbio_control_state_t *state_heading) {
 
     // Gets the "measured" state according to the driver motors.
-    pbio_error_t err = pbio_drivebase_get_state_via_motors(db, state_distance, state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_via_motors(db, feedback, state_distance, state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -443,6 +460,32 @@ bool pbio_drivebase_is_done(const pbio_drivebase_t *db) {
     return pbio_control_is_done(&db->control_distance) && pbio_control_is_done(&db->control_heading);
 }
 
+// Work in motor coordinates. The two controls both use the lower
+// derivative gain of the pair, so their sum and difference apply the
+// same gain to each wheel's speed error. Limit only this term, never
+// the effort due to position error or a motor held back.
+static int32_t wheel_estimate(pbio_servo_t *srv, int32_t speed, int64_t error, int32_t estimate, int32_t measured, int32_t kd) {
+    if (!srv->observer.profile) {
+        return estimate;
+    }
+    // If both position and measured speed show a wheel pushed
+    // ahead, a low prediction must not add forward drive.
+    int32_t way = pbio_int_math_sign(speed);
+    if ((way > 0 ? error < -2000 : error > 2000) && way * measured > way * speed && way * estimate < way * speed) {
+        return speed;
+    }
+    if (pbio_int_math_abs(speed) >= PBIO_CONTROL_PROFILE_SPEED || error < -2000 || error > 2000) {
+        return estimate;
+    }
+    int32_t ceiling = pbio_servo_profile_ceiling(&srv->observer, speed);
+    if (pbio_int_math_abs(measured) >= ceiling || pbio_int_math_abs(estimate) >= ceiling) {
+        return estimate;
+    }
+    int32_t torque = pbio_int_math_abs(pbio_observer_get_feedforward_torque(&srv->observer, speed, 0));
+    int32_t limit = pbio_control_settings_div_by_gain(torque / 2, kd);
+    return speed + pbio_int_math_clamp(estimate - speed, limit);
+}
+
 /**
  * Updates one drivebase in the control loop.
  *
@@ -454,7 +497,9 @@ bool pbio_drivebase_is_done(const pbio_drivebase_t *db) {
  */
 static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
 
-    // If passive, no need to update.
+    // Discard the previous tick even if a failed update skipped a servo.
+    db->left->observer.profile = false;
+    db->right->observer.profile = false;
     if (!pbio_drivebase_control_is_active(db)) {
         return PBIO_SUCCESS;
     }
@@ -462,23 +507,49 @@ static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
     // Get current time
     uint32_t time_now = pbio_control_get_time_ticks();
 
-    // Get drive base state
-    pbio_control_state_t state_distance;
-    pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    // Use each wheel's own moving friction on an encoder-based
+    // position plan. Reuse the two references the controls need below.
+    pbio_trajectory_reference_t ref_distance, ref_heading;
+    bool feedback = db->gyro_heading_type == PBIO_IMU_HEADING_TYPE_NONE &&
+        db->left->observer.model->angle_flicker && db->right->observer.model->angle_flicker &&
+        pbio_control_type_is_position(&db->control_distance) && pbio_control_type_is_position(&db->control_heading);
+    int32_t left_speed = 0, right_speed = 0;
+    if (feedback) {
+        pbio_trajectory_get_reference(&db->control_distance.trajectory, pbio_control_get_ref_time(&db->control_distance, time_now), &ref_distance);
+        pbio_trajectory_get_reference(&db->control_heading.trajectory, pbio_control_get_ref_time(&db->control_heading, time_now), &ref_heading);
+        left_speed = ref_distance.speed + ref_heading.speed;
+        right_speed = ref_distance.speed - ref_heading.speed;
+    }
+    db->left->observer.profile = left_speed && pbio_int_math_abs(left_speed) < db->left->observer.model->speed_friction;
+    db->right->observer.profile = right_speed && pbio_int_math_abs(right_speed) < db->right->observer.model->speed_friction;
+
+    pbio_control_state_t state_distance, state_heading;
+    pbio_error_t err = pbio_drivebase_get_state_control(db, feedback, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
+        db->left->observer.profile = false;
+        db->right->observer.profile = false;
         return err;
     }
 
+    if (feedback && (db->left->observer.profile || db->right->observer.profile)) {
+        // Widen before combining the two axis errors.
+        int64_t distance_error = pbio_angle_diff_mdeg(&ref_distance.position, &state_distance.position);
+        int32_t heading_error = pbio_angle_diff_mdeg(&ref_heading.position, &state_heading.position);
+        int32_t left = wheel_estimate(db->left, left_speed, distance_error + heading_error,
+            state_distance.speed_estimate + state_heading.speed_estimate, state_distance.speed + state_heading.speed, db->control_distance.settings.pid_kd);
+        int32_t right = wheel_estimate(db->right, right_speed, distance_error - heading_error,
+            state_distance.speed_estimate - state_heading.speed_estimate, state_distance.speed - state_heading.speed, db->control_distance.settings.pid_kd);
+        state_distance.speed_estimate = (left + right) / 2;
+        state_heading.speed_estimate = (left - right) / 2;
+    }
+
     // Get reference and torque signals for distance control.
-    pbio_trajectory_reference_t ref_distance;
     int32_t distance_torque;
     pbio_dcmotor_actuation_t distance_actuation;
     bool distance_external_pause = db->control_paused;
     pbio_control_update(&db->control_distance, time_now, &state_distance, &ref_distance, &distance_actuation, &distance_torque, &distance_external_pause, 0);
 
     // Get reference and torque signals for heading control.
-    pbio_trajectory_reference_t ref_heading;
     int32_t heading_torque;
     pbio_dcmotor_actuation_t heading_actuation;
     bool heading_external_pause = db->control_paused;
@@ -567,7 +638,7 @@ static pbio_error_t pbio_drivebase_drive_relative(pbio_drivebase_t *db, int32_t 
     // Get drive base state
     pbio_control_state_t state_distance;
     pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_control(db, false, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -678,7 +749,7 @@ pbio_error_t pbio_drivebase_drive_turn(pbio_drivebase_t *db, int32_t angle, bool
     // Get drive base state
     pbio_control_state_t state_distance;
     pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_control(db, false, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -811,7 +882,7 @@ static pbio_error_t pbio_drivebase_drive_time_common(pbio_drivebase_t *db, int32
     // Get drive base state
     pbio_control_state_t state_distance;
     pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_control(db, false, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -857,7 +928,7 @@ pbio_error_t pbio_drivebase_get_state_user(pbio_drivebase_t *db, int32_t *distan
     // Get drive base state
     pbio_control_state_t state_distance;
     pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_control(db, false, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -881,7 +952,7 @@ pbio_error_t pbio_drivebase_get_state_user_angle(pbio_drivebase_t *db, float *an
     // Get drive base state
     pbio_control_state_t state_distance;
     pbio_control_state_t state_heading;
-    pbio_error_t err = pbio_drivebase_get_state_control(db, &state_distance, &state_heading);
+    pbio_error_t err = pbio_drivebase_get_state_control(db, false, &state_distance, &state_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
@@ -912,7 +983,7 @@ pbio_error_t pbio_drivebase_reset(pbio_drivebase_t *db, int32_t distance, int32_
     // Get measured state according to motor encoders.
     pbio_control_state_t measured_distance;
     pbio_control_state_t measured_heading;
-    err = pbio_drivebase_get_state_via_motors(db, &measured_distance, &measured_heading);
+    err = pbio_drivebase_get_state_via_motors(db, false, &measured_distance, &measured_heading);
     if (err != PBIO_SUCCESS) {
         return err;
     }
