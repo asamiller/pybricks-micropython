@@ -139,6 +139,9 @@ pbio_error_t pbio_servo_setup(pbio_servo_t *srv, lego_device_type_id_t type, pbi
 /**@}*/
 
 /** @cond INTERNAL */
+#define PBIO_SERVO_SHORT_WINDOW_MS (5 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS)
+#define PBIO_SERVO_SHORT_WINDOW_SPEED (400000 / PBIO_SERVO_SHORT_WINDOW_MS)
+int32_t pbio_servo_blend_speed(pbio_observer_t *o, int32_t estimate, int32_t ceiling);
 int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t speed);
 void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state, bool reduced_gain);
 void pbio_servo_filter_still(pbio_servo_t *srv, pbio_control_state_t *state);

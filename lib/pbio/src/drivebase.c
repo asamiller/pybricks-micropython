@@ -117,12 +117,9 @@ static void drivebase_adopt_settings(pbio_control_settings_t *s_distance, pbio_c
 // five ticks. Include both axes so a faster wheel passing through
 // this speed keeps its usual damping. At 20 deg/s the extra
 // correction introduced slow windows on a previously steady pair.
-#define WHEEL_SPEED_WINDOW_MS (5 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS)
-
 static bool slow_pair(const pbio_drivebase_t *db) {
-    int32_t limit = 400000 / WHEEL_SPEED_WINDOW_MS;
     return pbio_trajectory_get_abs_command_speed(&db->control_distance.trajectory) +
-           pbio_trajectory_get_abs_command_speed(&db->control_heading.trajectory) <= limit;
+           pbio_trajectory_get_abs_command_speed(&db->control_heading.trajectory) <= PBIO_SERVO_SHORT_WINDOW_SPEED;
 }
 
 /**
@@ -494,17 +491,9 @@ static int32_t wheel_estimate(pbio_servo_t *srv, int32_t speed, int64_t error, i
     if (pbio_int_math_abs(measured) >= ceiling || pbio_int_math_abs(estimate) >= ceiling) {
         return estimate;
     }
-    // At 10 deg/s the model went on predicting 10 to 16 deg/s
-    // through 150 ms with the shaft still. Blend in one fifth of
-    // the last five ticks' speed. A 0.4 deg step in 25 ms
-    // then contributes about 3 deg/s. Correct only this feedback
-    // sample, keeping the observer and the push checks above intact.
     pbio_observer_t *o = &srv->observer;
-    int32_t recent;
-    if (slow && !o->slipping && !o->stuck &&
-        pbio_differentiator_get_speed(&o->differentiator, WHEEL_SPEED_WINDOW_MS, &recent) == PBIO_SUCCESS &&
-        pbio_int_math_abs(recent) < ceiling) {
-        estimate += (recent - estimate) / 5;
+    if (slow) {
+        estimate = pbio_servo_blend_speed(o, estimate, ceiling);
     }
     int32_t torque = pbio_int_math_abs(pbio_observer_get_feedforward_torque(&srv->observer, speed, 0));
     int32_t limit = pbio_control_settings_div_by_gain(torque / 2, kd);

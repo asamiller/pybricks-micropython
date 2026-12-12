@@ -138,6 +138,21 @@ static bool stopping_short(pbio_observer_t *o, const pbio_control_state_t *state
         pbio_differentiator_get_speed(&o->differentiator, window, &recent) == PBIO_SUCCESS && recent == 0;
 }
 
+int32_t pbio_servo_blend_speed(pbio_observer_t *o, int32_t estimate, int32_t ceiling) {
+    // At 10 deg/s the model went on predicting 10 to 16 deg/s
+    // through 150 ms with the shaft still. Blend in one fifth of
+    // the last five ticks' speed. A 0.4 deg step in 25 ms
+    // then contributes about 3 deg/s. Correct only this feedback
+    // sample, keeping the observer and the push checks above intact.
+    int32_t recent;
+    if (!o->slipping && !o->stuck &&
+        pbio_differentiator_get_speed(&o->differentiator, PBIO_SERVO_SHORT_WINDOW_MS, &recent) == PBIO_SUCCESS &&
+        pbio_int_math_abs(recent) < ceiling) {
+        estimate += (recent - estimate) / 5;
+    }
+    return estimate;
+}
+
 static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
     // Get current time
@@ -281,6 +296,17 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
+            // A single 88013 count can span the entire short window.
+            // Use the same feedback as a slow pair if the count is
+            // visible over the full speed window and the plan can
+            // regain cruise speed in five ticks. Keep gentle plans
+            // on the longer estimate through the transition to a stop.
+            int32_t speed = pbio_int_math_abs(ref.speed);
+            if (cruising && speed <= PBIO_SERVO_SHORT_WINDOW_SPEED &&
+                speed >= o->model->angle_flicker * 1000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS) &&
+                speed <= pbio_int_math_abs(srv->control.trajectory.a0) * PBIO_SERVO_SHORT_WINDOW_MS) {
+                state_read.speed_estimate = pbio_servo_blend_speed(o, state_read.speed_estimate, ceiling);
+            }
             // A slow descent can stall just below breakaway. When
             // the shaft is behind with a quiet encoder, cover half
             // the friction gap if the model still predicts overspeed
