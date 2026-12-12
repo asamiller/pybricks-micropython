@@ -776,6 +776,36 @@ pbio_error_t pbio_servo_stop(pbio_servo_t *srv, pbio_control_on_completion_t on_
     return pbio_servo_actuate(srv, pbio_control_passive_completion_to_actuation_type(on_completion), 0);
 }
 
+// One step of encoder flicker over the speed window reads as 4 deg/s.
+// A shaft still turning after a brief coast can give the same reading.
+static bool pbio_servo_idle(pbio_servo_t *srv, const pbio_control_state_t *state) {
+    pbio_observer_t *obs = &srv->observer;
+    const int32_t window = PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+    int32_t flicker = obs->model->angle_flicker;
+    if (srv->dcmotor->voltage_now || pbio_int_math_abs(state->speed) > flicker * 1000 / window ||
+        pbio_int_math_abs(pbio_angle_diff_mdeg(&state->position, &obs->differentiator.prev_angle)) > flicker) {
+        return false;
+    }
+
+    // After a full window without power the previous run can still
+    // be in the longer history. Trust the observer if it agrees.
+    bool unpowered = obs->idle_samples >= PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE;
+    bool still = obs->stuck && !state->speed_estimate;
+    if (!unpowered && !still) {
+        return false;
+    }
+    if (unpowered && still) {
+        return true;
+    }
+
+    // Otherwise check for sustained travel. At rest the readings at
+    // the two ends can flicker on opposite sides of the shaft angle.
+    const int32_t history = (PBIO_CONFIG_DIFFERENTIATOR_BUFFER_SIZE - 1) * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+    int32_t speed_long;
+    return pbio_differentiator_get_speed(&obs->differentiator, history, &speed_long) == PBIO_SUCCESS &&
+        pbio_int_math_abs(speed_long) <= 2 * flicker * 1000 / history;
+}
+
 /**
  * Runs the servo at a given speed and stops after a given duration or runs forever.
  *
@@ -806,6 +836,13 @@ static pbio_error_t pbio_servo_run_time_common(pbio_servo_t *srv, int32_t speed,
     err = pbio_servo_get_state_control(srv, &state);
     if (err != PBIO_SUCCESS) {
         return err;
+    }
+
+    // At 200 deg/s^2 a spurious -4 deg/s starts a forward run
+    // with 20 ms in reverse. Keep the measured position and the
+    // observer's feedback intact. Active plans use their reference.
+    if (!pbio_control_is_active(&srv->control) && state.speed && pbio_servo_idle(srv, &state)) {
+        state.speed = 0;
     }
 
     // Start a timed maneuver.

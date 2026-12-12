@@ -56,6 +56,7 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
     obs->speed = 0;
     obs->current = 0;
     obs->speed_numeric = 0;
+    obs->idle_samples = 0;
 
     // Reset stall state.
     obs->stalled = false;
@@ -222,6 +223,12 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
 
     // Update numerical derivative as speed sanity check.
     obs->speed_numeric = pbio_differentiator_update_and_get_speed(&obs->differentiator, angle);
+
+    if (voltage != 0) {
+        obs->idle_samples = 0;
+    } else if (obs->idle_samples < PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE) {
+        obs->idle_samples++;
+    }
 
     // Apply observer error feedback as voltage.
     int32_t feedback_voltage = pbio_observer_get_feedback_voltage(obs, angle);

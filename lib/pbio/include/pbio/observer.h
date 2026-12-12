@@ -172,6 +172,8 @@ typedef struct _pbio_observer_t {
     bool driven;
     /** Compensate friction at the planned speed during this update. */
     bool profile;
+    /** Samples since the motor was last powered, up to a speed window. */
+    uint8_t idle_samples;
     /**
      * Model parameters used by this model.
      */
