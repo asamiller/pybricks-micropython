@@ -329,7 +329,27 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             &external_pause, feedforward_torque, limit_d && target && pbio_servo_sliding_ahead(o, &state, &ref));
 
         if (!limit_d) {
-            feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
+            // A moving position plan can reach its peak and start
+            // braking inside its first tick. Applying the initial
+            // acceleration for the whole tick sends a circular ease
+            // past its target. If the plan is already slower at the
+            // next tick and stays above the low-speed friction range,
+            // omit just the acceleration feedforward for this tick.
+            // Keep speed compensation and the full position loop.
+            pbio_trajectory_t *trj = &srv->control.trajectory;
+            const int32_t period = PBIO_CONFIG_CONTROL_LOOP_TIME_MS * PBIO_TRAJECTORY_TICKS_PER_MS;
+            int32_t accel = ref.acceleration;
+            if (o->model->angle_flicker && pbio_control_type_is_position(&srv->control) &&
+                ref.time == trj->start.time && trj->t1 > 0 && trj->t2 < period && trj->t3 > period &&
+                pbio_int_math_sign(ref.speed) * accel > 0) {
+                pbio_trajectory_reference_t next;
+                pbio_trajectory_get_reference(trj, ref.time + period, &next);
+                int32_t speed = pbio_int_math_abs(next.speed);
+                if (speed < pbio_int_math_abs(ref.speed) && speed >= o->model->speed_friction) {
+                    accel = 0;
+                }
+            }
+            feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, accel);
         }
 
         // HACK: Constrain total torque to respect temporary duty_cycle limit.
