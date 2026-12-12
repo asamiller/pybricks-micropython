@@ -113,6 +113,14 @@ static void drivebase_adopt_settings(pbio_control_settings_t *s_distance, pbio_c
     s_heading->actuation_max = s_distance->actuation_max * 2;
 }
 
+// Up to two counts per 100 ms speed window. Include both axes so
+// a faster wheel passing through this speed keeps its usual damping.
+static bool slow_pair(const pbio_drivebase_t *db) {
+    int32_t limit = 2000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS);
+    return pbio_trajectory_get_abs_command_speed(&db->control_distance.trajectory) +
+           pbio_trajectory_get_abs_command_speed(&db->control_heading.trajectory) <= limit;
+}
+
 /**
  * Get the physical and estimated state of a drivebase in units of control.
  *
@@ -141,13 +149,14 @@ static pbio_error_t pbio_drivebase_get_state_via_motors(pbio_drivebase_t *db, bo
     // Filter only the feedback copy, once per tick. A state query or a
     // new command must neither change the estimator nor hide a reading.
     if (feedback) {
+        bool slow = slow_pair(db);
         if (db->left->observer.profile) {
-            pbio_servo_correct_speed(db->left, &state_left);
+            pbio_servo_correct_speed(db->left, &state_left, slow);
         } else {
             pbio_servo_filter_still(db->left, &state_left);
         }
         if (db->right->observer.profile) {
-            pbio_servo_correct_speed(db->right, &state_right);
+            pbio_servo_correct_speed(db->right, &state_right, slow);
         } else {
             pbio_servo_filter_still(db->right, &state_right);
         }
@@ -464,7 +473,7 @@ bool pbio_drivebase_is_done(const pbio_drivebase_t *db) {
 // derivative gain of the pair, so their sum and difference apply the
 // same gain to each wheel's speed error. Limit only this term, never
 // the effort due to position error or a motor held back.
-static int32_t wheel_estimate(pbio_servo_t *srv, int32_t speed, int64_t error, int32_t estimate, int32_t measured, int32_t kd) {
+static int32_t wheel_estimate(pbio_servo_t *srv, int32_t speed, int64_t error, int32_t estimate, int32_t measured, int32_t kd, bool slow) {
     if (!srv->observer.profile) {
         return estimate;
     }
@@ -480,6 +489,18 @@ static int32_t wheel_estimate(pbio_servo_t *srv, int32_t speed, int64_t error, i
     int32_t ceiling = pbio_servo_profile_ceiling(&srv->observer, speed);
     if (pbio_int_math_abs(measured) >= ceiling || pbio_int_math_abs(estimate) >= ceiling) {
         return estimate;
+    }
+    // At 10 deg/s the model went on predicting 10 to 16 deg/s
+    // through 150 ms with the shaft still. Blend in one fifth of
+    // the last five ticks' speed. A single encoder step in 25 ms
+    // then contributes about 3 deg/s. Correct only this feedback
+    // sample, keeping the observer and the push checks above intact.
+    pbio_observer_t *o = &srv->observer;
+    int32_t recent;
+    if (slow && !o->slipping && !o->stuck &&
+        pbio_differentiator_get_speed(&o->differentiator, 5 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS, &recent) == PBIO_SUCCESS &&
+        pbio_int_math_abs(recent) < ceiling) {
+        estimate += (recent - estimate) / 5;
     }
     int32_t torque = pbio_int_math_abs(pbio_observer_get_feedforward_torque(&srv->observer, speed, 0));
     int32_t limit = pbio_control_settings_div_by_gain(torque / 2, kd);
@@ -532,13 +553,16 @@ static pbio_error_t pbio_drivebase_update(pbio_drivebase_t *db) {
     }
 
     if (feedback && (db->left->observer.profile || db->right->observer.profile)) {
+        bool slow = slow_pair(db);
         // Widen before combining the two axis errors.
         int64_t distance_error = pbio_angle_diff_mdeg(&ref_distance.position, &state_distance.position);
         int32_t heading_error = pbio_angle_diff_mdeg(&ref_heading.position, &state_heading.position);
         int32_t left = wheel_estimate(db->left, left_speed, distance_error + heading_error,
-            state_distance.speed_estimate + state_heading.speed_estimate, state_distance.speed + state_heading.speed, db->control_distance.settings.pid_kd);
+            state_distance.speed_estimate + state_heading.speed_estimate, state_distance.speed + state_heading.speed,
+            db->control_distance.settings.pid_kd, slow);
         int32_t right = wheel_estimate(db->right, right_speed, distance_error - heading_error,
-            state_distance.speed_estimate - state_heading.speed_estimate, state_distance.speed - state_heading.speed, db->control_distance.settings.pid_kd);
+            state_distance.speed_estimate - state_heading.speed_estimate, state_distance.speed - state_heading.speed,
+            db->control_distance.settings.pid_kd, slow);
         state_distance.speed_estimate = (left + right) / 2;
         state_heading.speed_estimate = (left - right) / 2;
     }

@@ -73,14 +73,16 @@ int32_t pbio_servo_profile_ceiling(const pbio_observer_t *observer, int32_t spee
 
 // A stepped encoder may only advance once in several samples.
 // Correct half the position residual and 14% of its one-period
-// speed, limited to 8 deg/s. Leave breakaway and slip to the model.
-void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state) {
+// speed, limited to 8 deg/s. On a slow pair, use 10% since
+// wheel_estimate also uses the last 25 ms of encoder travel.
+// Leave breakaway and slip to the model.
+void pbio_servo_correct_speed(pbio_servo_t *srv, pbio_control_state_t *state, bool slow_pair) {
     pbio_observer_t *o = &srv->observer;
     if (!o->slipping && !o->stuck && pbio_int_math_abs(o->speed) < o->model->speed_friction) {
         int32_t error = pbio_angle_diff_mdeg(&state->position, &o->angle);
         if (pbio_int_math_abs(error) < 1500) {
             pbio_angle_add_mdeg(&o->angle, error / 2);
-            o->speed += pbio_int_math_clamp(error * 28, 8000);
+            o->speed += pbio_int_math_clamp(error * (slow_pair ? 20 : 28), 8000);
             state->speed_estimate = o->speed;
         }
     }
@@ -169,7 +171,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 pbio_int_math_abs(ref.acceleration) <= (target ? 5000000 : 1000000) / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
                 pbio_int_math_abs(pbio_angle_diff_mdeg(&ref.position, &state.position)) <= 2000;
             if (slow) {
-                pbio_servo_correct_speed(srv, &state);
+                pbio_servo_correct_speed(srv, &state, false);
             }
         }
 
