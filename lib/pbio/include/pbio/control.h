@@ -134,6 +134,8 @@ typedef enum {
     PBIO_CONTROL_STATUS_TAPER = 1 << 4,
     /** A gentle run down to zero speed and hold. */
     PBIO_CONTROL_STATUS_DECEL = 1 << 5,
+    /** A planned cruise with active position control at the endpoint. */
+    PBIO_CONTROL_STATUS_CRUISE = 1 << 6,
 } pbio_control_status_flag_t;
 
 /**

@@ -232,6 +232,18 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
                 state_read.speed_estimate = ref_now.speed;
             }
         }
+        // On a steady run or a move to a hold, position and encoder
+        // speed can both say the shaft is behind while the model says
+        // it is too fast. Halve the derivative's opposing correction.
+        // Keep full damping for a passive landing: the servo cannot
+        // correct the position after it releases the motor.
+        if (slow && !ref.acceleration && (cruising || (srv->control.status & PBIO_CONTROL_STATUS_CRUISE))) {
+            int32_t way = pbio_int_math_sign(ref.speed);
+            if (way * pbio_angle_diff_mdeg(&ref.position, &state.position) > 2 * o->model->angle_flicker &&
+                way * state.speed < way * ref.speed && way * state_read.speed_estimate > way * ref.speed) {
+                state_read.speed_estimate = (state_read.speed_estimate + ref.speed) / 2;
+            }
+        }
         // A hand pushing a running motor ahead can also make the
         // observer predict underspeed as the controller cuts drive.
         // When position and measured speed agree on overspeed, do not
@@ -269,12 +281,15 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             pbio_int_math_abs(estimate) < ceiling;
         if (limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
-            // A slow descent can stall just below breakaway. On a
-            // quiet encoder, add a quarter of the gap to static friction
-            // only while behind, below one flicker width per window.
+            // A slow descent can stall just below breakaway. When
+            // the shaft is behind with a quiet encoder, cover half
+            // the friction gap if the model still predicts overspeed
+            // and the derivative could keep it stopped. Otherwise
+            // retain the smaller push to avoid a late rollback.
             if (decel && stopping_short(o, &state, &ref)) {
                 int32_t gap = o->model->torque_friction_static - o->model->torque_friction_slow;
-                feedforward_torque += pbio_int_math_sign(ref.speed) * gap / 4;
+                bool overspeed = pbio_int_math_abs(state.speed_estimate) > pbio_int_math_abs(ref.speed);
+                feedforward_torque += pbio_int_math_sign(ref.speed) * gap / (overspeed ? 2 : 4);
             }
         }
         pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque,
