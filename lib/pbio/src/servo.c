@@ -108,6 +108,21 @@ void pbio_servo_filter_still(pbio_servo_t *srv, pbio_control_state_t *state) {
     }
 }
 
+// A 6 deg/s reference can see a 2-degree slide in 50 ms after a
+// pause. The 100 ms speed average is late. Below one count per
+// window, check for a lead beyond encoder flicker and travel of
+// more than twice the flicker in the last four samples.
+static bool pbio_servo_sliding_ahead(pbio_observer_t *o, const pbio_control_state_t *state, const pbio_trajectory_reference_t *ref) {
+    int32_t direction = pbio_int_math_sign(ref->speed);
+    int32_t flicker = o->model->angle_flicker;
+    const int32_t recent_ms = 4 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+    int32_t recent;
+    return pbio_int_math_abs(ref->speed) < 1000000 / (PBIO_CONFIG_DIFFERENTIATOR_WINDOW_SIZE * PBIO_CONFIG_CONTROL_LOOP_TIME_MS) &&
+        direction * pbio_angle_diff_mdeg(&state->position, &ref->position) > flicker &&
+        pbio_differentiator_get_speed(&o->differentiator, recent_ms, &recent) == PBIO_SUCCESS &&
+        direction * recent > 2 * flicker * 1000 / recent_ms;
+}
+
 static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
 
     // Get current time
@@ -226,7 +241,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);
         }
         pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque,
-            &external_pause, feedforward_torque);
+            &external_pause, feedforward_torque, limit_d && target && pbio_servo_sliding_ahead(o, &state, &ref));
 
         if (!limit_d) {
             feedforward_torque = pbio_observer_get_feedforward_torque(o, ref.speed, ref.acceleration);

@@ -238,6 +238,7 @@ static int32_t pbio_control_get_pid_kp(const pbio_control_settings_t *settings, 
  * @param [inout] external_pause  Whether to force the controller to pause using external information (in), and
  *                                whether the controller still needs pausing according to its own state (out).
  * @param [in] steady_feedforward Feedforward torque for a steady, low-speed reference, zero otherwise.
+ * @param [in] sliding_ahead      The shaft is moving rapidly ahead of a slow reference.
  */
 void pbio_control_update(
     pbio_control_t *ctl,
@@ -247,7 +248,8 @@ void pbio_control_update(
     pbio_dcmotor_actuation_t *actuation,
     int32_t *control,
     bool *external_pause,
-    int32_t steady_feedforward) {
+    int32_t steady_feedforward,
+    bool sliding_ahead) {
 
     // Get reference signals at the reference time point in the trajectory.
     // This compensates for any time we may have spent pausing when the motor was stalled.
@@ -288,7 +290,7 @@ void pbio_control_update(
     int32_t torque_integral = pbio_control_settings_mul_by_gain(integral_error, ctl->settings.pid_ki);
 
     // Don't let derivative noise from a stepped encoder cancel more than
-    // half the feedforward on a steady ramp. Only reduce the opposing D
+    // half the feedforward on a steady ramp without evidence of a slide. Only reduce the opposing D
     // term. Never force motion against a position or integral correction.
     if (steady_feedforward) {
         int32_t way = pbio_int_math_sign(ref->speed);
@@ -301,6 +303,12 @@ void pbio_control_update(
         }
         if (way * steady_feedforward > 0 && way * torque_derivative < 0) {
             int32_t margin = steady_feedforward / 2 + torque_proportional + torque_integral;
+            // A confirmed slide can use another quarter of the
+            // feedforward for damping. Leave position and integral
+            // feedback free to oppose a push as before.
+            if (sliding_ahead) {
+                margin += steady_feedforward / 4;
+            }
             torque_derivative = pbio_int_math_clamp(torque_derivative, pbio_int_math_max(0, way * margin));
         }
     }
