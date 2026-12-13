@@ -311,6 +311,14 @@ static int32_t mul_w_by_t(int32_t w, int32_t t) {
     return pbio_int_math_mult_then_div(w, t, 100);
 }
 
+/** Constant velocity for one bounded interval, then hold the endpoint. */
+void pbio_trajectory_make_sample(pbio_trajectory_t *trj, const pbio_trajectory_command_t *c) {
+    pbio_trajectory_make_constant(trj, c);
+    trj->t2 = trj->t3 = TO_TRAJECTORY_TIME(c->duration);
+    trj->th2 = trj->th3 = mul_w_by_t(trj->w1, trj->t3);
+    trj->w3 = 0;
+}
+
 /**
  * Multiplies acceleration by time, giving speed.
  *

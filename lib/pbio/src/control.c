@@ -664,17 +664,17 @@ pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, u
 
 /**
  * Follow a continuously supplied position and velocity (control units).
- * Extrapolate at constant velocity between samples. The caller owns the
- * update deadline, speed limits and the transition to a finite maneuver.
+ * Extrapolate for at most two samples, so a missed service deadline
+ * cannot turn a moving reference into an indefinite run.
  */
 void pbio_control_track_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *position, int32_t speed) {
     pbio_trajectory_command_t command = {
         .time_start = pbio_control_get_ref_time(ctl, time_now),
         .position_start = *position,
         .speed_target = speed,
-        .continue_running = true,
+        .duration = 2 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS * PBIO_TRAJECTORY_TICKS_PER_MS,
     };
-    pbio_trajectory_make_constant(&ctl->trajectory, &command);
+    pbio_trajectory_make_sample(&ctl->trajectory, &command);
     pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_POSITION, PBIO_CONTROL_ON_COMPLETION_HOLD);
 }
 
