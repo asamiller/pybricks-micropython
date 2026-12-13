@@ -142,6 +142,20 @@ int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbi
     return pbio_int_math_clamp(feedback_voltage_abs * pbio_int_math_sign(error), MAX_NUM_VOLTAGE);
 }
 
+// Trust half the position residual and 1/8 of its one-tick slope.
+// One encoder step at rest is ambiguous. Limit velocity corrections to
+// one count per ten ticks so a noisy sample cannot dominate damping.
+void pbio_observer_correct(pbio_observer_t *obs, const pbio_angle_t *angle) {
+    int32_t step = obs->model->encoder_step;
+    int32_t residual = pbio_angle_diff_mdeg(angle, &obs->angle);
+    pbio_angle_add_mdeg(&obs->angle, residual / 2);
+    if (obs->speed || pbio_int_math_abs(residual) > step) {
+        int32_t rate = 1000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+        int32_t correction = pbio_int_math_clamp(residual, step) * rate / 8;
+        obs->speed = pbio_int_math_clamp(obs->speed + pbio_int_math_clamp(correction, step * rate / 10), MAX_NUM_SPEED);
+    }
+}
+
 // Use the same moving friction for prediction and feedforward.
 static int32_t moving_friction(const pbio_observer_model_t *model, int32_t speed, int32_t push) {
     float ratio = (float)speed / model->speed_friction;
@@ -187,7 +201,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         model_voltage = voltage;
         int32_t threshold = pbio_observer_torque_to_voltage(m, m->torque_friction_static);
         if (!obs->speed && pbio_int_math_abs(voltage) < threshold) {
-            // At rest, the winding settles to the applied voltage.
+            // Approximate winding current with the one-tick voltage response.
             obs->current = PRESCALE_VOLTAGE * voltage / m->d_current_d_voltage;
             return;
         }

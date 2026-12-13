@@ -76,23 +76,13 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         return err;
     }
 
-    // Correct the prediction once per sample, even if the drive base owns
-    // control. Trust half the angle residual and 1/8 of its one-tick slope.
-    // A single count at rest is ambiguous. Bound the velocity correction
-    // to one count per ten ticks so a noisy sample cannot dominate damping.
-    pbio_observer_t *obs = &srv->observer;
-    int32_t step = obs->model->encoder_step;
+    // Correct once per sample even when a drive base owns control.
+    // Preserve raw state for the differentiator and logging.
     pbio_control_state_t estimate = state;
-    if (step) {
-        int32_t residual = pbio_angle_diff_mdeg(&state.position, &obs->angle);
-        pbio_angle_add_mdeg(&obs->angle, residual / 2);
-        if (obs->speed || pbio_int_math_abs(residual) > step) {
-            int32_t rate = 1000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
-            int32_t correction = pbio_int_math_clamp(residual, step) * rate / 8;
-            obs->speed += pbio_int_math_clamp(correction, step * rate / 10);
-        }
-        estimate.position = obs->angle;
-        estimate.speed_estimate = obs->speed;
+    if (srv->observer.model->encoder_step) {
+        pbio_observer_correct(&srv->observer, &state.position);
+        estimate.position = srv->observer.angle;
+        estimate.speed_estimate = srv->observer.speed;
     }
 
     // Trajectory reference point
