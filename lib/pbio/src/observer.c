@@ -27,22 +27,6 @@
 #define PRESCALE_VOLTAGE (178956)
 #define PRESCALE_TORQUE (2147)
 
-// The longest a motor the model took up from standstill is read at its
-// reference's speed (servo.c), in control periods: 250 ms. On the virtual
-// Technic and City hubs (2026-12-09) every such read ended by itself, the
-// model slowing to its reference, the reference stopping or the model held
-// again: within 30 ms in each of 12,403 slips of slow moves and strokes,
-// within 110 ms in each of 2,164 in the jitter check's motions on the bench's
-// plant and its varied ones (99.9 % within 55 ms), and within 25 ms under a
-// push along the motion of 0.6 to 3 V, below and above the shaft's breakaway.
-// Nothing else ends it while control runs, so a load that drove the shaft
-// along faster than its reference and kept the model faster, an arm going
-// down or a hand pushing it, would hide that overspeed from the derivative for
-// as long as it lasted. At more than twice the longest read, the bound gives
-// it back to the derivative after a quarter of a second.
-#define SLIP_PERIODS (250 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS)
-_Static_assert(SLIP_PERIODS <= UINT8_MAX, "the observer's slipping counts SLIP_PERIODS in a uint8_t");
-
 /**
  * Resets the observer to a new angle. Speed and current are reset to zero.
  *
@@ -59,11 +43,6 @@ void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle) {
 
     // Reset stall state.
     obs->stalled = false;
-    obs->stuck = false;
-    obs->stuck_angle = *angle;
-    obs->stuck_periods = 0;
-    obs->still_travel = 0;
-    obs->slipping = 0;
 
     // Reset position differentiator.
     pbio_differentiator_reset(&obs->differentiator, angle);
@@ -163,38 +142,11 @@ int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbi
     return pbio_int_math_clamp(feedback_voltage_abs * pbio_int_math_sign(error), MAX_NUM_VOLTAGE);
 }
 
-/**
- * Gets the friction torque of a motor turning at a given speed.
- *
- * Without static friction, this is Coulomb friction with a transition linear
- * in speed through the origin. With static friction, it falls quadratically
- * from its value just above standstill to Coulomb friction at speed_friction.
- *
- * @param [in]  obs            The observer instance.
- * @param [in]  speed          Speed in mdeg/s.
- * @param [in]  direction      Direction the friction opposes when speed is zero.
- * @return                     Friction torque in uNm.
- */
-static int32_t pbio_observer_get_friction(const pbio_observer_t *obs, int32_t speed, int32_t direction) {
-    const pbio_observer_model_t *m = obs->model;
-    int32_t speed_abs = pbio_int_math_abs(speed);
-
-    // Modified coulomb friction with transition linear in speed through origin.
-    if (!m->torque_friction_static) {
-        return pbio_int_math_sign(speed) * (
-            speed_abs > obs->settings.coulomb_friction_speed_cutoff ?
-            m->torque_friction:
-            speed_abs * m->torque_friction / obs->settings.coulomb_friction_speed_cutoff
-            );
-    }
-
-    // Static friction model: higher friction at low speed, falling off quadratically.
-    int32_t sign = speed ? pbio_int_math_sign(speed) : pbio_int_math_sign(direction);
-    if (speed_abs >= m->speed_friction) {
-        return sign * m->torque_friction;
-    }
-    int32_t fall = (m->speed_friction - speed_abs) * 1000 / m->speed_friction;
-    return sign * (m->torque_friction + (m->torque_friction_slow - m->torque_friction) * fall / 1000 * fall / 1000);
+// Use the same moving friction for prediction and feedforward.
+static int32_t moving_friction(const pbio_observer_model_t *model, int32_t speed, int32_t push) {
+    float ratio = (float)speed / model->speed_friction;
+    int32_t extra = model->torque_friction_slow - model->torque_friction;
+    return pbio_int_math_sign(speed ? speed : push) * (int32_t)(model->torque_friction + extra * expf(-ratio * ratio));
 }
 
 /**
@@ -223,129 +175,27 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
     // keep it in sync with the real system.
     int32_t model_voltage = pbio_int_math_clamp(voltage + feedback_voltage, MAX_NUM_VOLTAGE);
 
-    // Speed that voltage and current alone would give a motor at standstill
-    // in one step, used to check if it overcomes static friction.
-    int32_t speed_push = 0;
-    if (m->torque_friction_static) {
-        speed_push = PRESCALE_CURRENT * obs->current / m->d_speed_d_current +
-            PRESCALE_VOLTAGE * model_voltage / m->d_speed_d_voltage;
-    }
+    // Modified coulomb friction with transition linear in speed through origin.
+    int32_t coulomb_friction = pbio_int_math_sign(obs->speed) * (
+        pbio_int_math_abs(obs->speed) > obs->settings.coulomb_friction_speed_cutoff ?
+        m->torque_friction:
+        pbio_int_math_abs(obs->speed) * m->torque_friction / obs->settings.coulomb_friction_speed_cutoff
+        );
 
-    // Friction torque, opposing the speed, or the push if at standstill.
-    int32_t coulomb_friction = pbio_observer_get_friction(obs, obs->speed, speed_push);
+    if (m->torque_friction_static) {
+        // The servo already corrected the prediction with the encoder.
+        model_voltage = voltage;
+        int32_t threshold = pbio_observer_torque_to_voltage(m, m->torque_friction_static);
+        if (!obs->speed && pbio_int_math_abs(voltage) < threshold) {
+            // At rest, the winding settles to the applied voltage.
+            obs->current = PRESCALE_VOLTAGE * voltage / m->d_current_d_voltage;
+            return;
+        }
+        coulomb_friction = moving_friction(m, obs->speed, voltage);
+    }
 
     // Total torque equals friction plus any known external torques (currently none).
     int32_t torque = coulomb_friction;
-
-    // With static friction, a motor at standstill stays there until the push
-    // exceeds static friction. Then friction takes all of the push, so the
-    // angle and speed stay as they are, and the current follows the voltage.
-    bool held = m->torque_friction_static && obs->speed == 0 &&
-        pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque);
-
-    // Driven by a drive base, a model with a flicker that static friction
-    // held moves only once its reading takes it up (below), however hard the
-    // drive pushes. A drive base has no integral, and its derivative takes the
-    // model's speed. A slow drive's 88013 moves by sticking and slipping, and
-    // left to the push the model left each stop at 30 deg/s and ran on at 22
-    // to 23 under the 0.7 V on which the shaft went 10, so the derivative
-    // braked the pair to a lag it kept at its end. On the virtual Technic and
-    // City hubs (2026-12-09) the 72 motors of 36 slow drives of two 88013s, at
-    // 10 and 15 deg/s, rested 5.29 degrees from their targets on average, 48
-    // more than 3 and the worst 9.18; held until their readings moved, 0.84,
-    // none and 2.95. A servo's own control has an integral and runs as before,
-    // and so does every model without a flicker, Pybricks' own among them.
-    if (obs->driven && m->angle_flicker && obs->stuck && obs->speed == 0) {
-        held = true;
-    }
-
-    // The reading says when a motor held still starts to move: once it leaves
-    // the reading it stood at by more than its flicker, in the push's
-    // direction, the model takes the motor up on the reading, at the average
-    // speed it went there at from the last reading within the flicker, and
-    // moves with it from there on. Left to the push alone, a motor that broke
-    // away and slid on under a push fallen back below static friction stood
-    // still in the model all along, so the speed it gave the controller's
-    // derivative was zero while the motor slid.
-    if (held && m->angle_flicker) {
-        int32_t moved = 0;
-        if (!obs->stuck) {
-            obs->stuck = true;
-            obs->stuck_angle = *angle;
-            obs->stuck_periods = 0;
-        } else {
-            moved = pbio_angle_diff_mdeg(angle, &obs->stuck_angle);
-            obs->stuck_periods++;
-            if (pbio_int_math_abs(moved) <= m->angle_flicker) {
-                obs->stuck_periods = 0;
-                moved = 0;
-            }
-        }
-        if (moved && (moved > 0) == (speed_push > 0)) {
-            held = false;
-            obs->slipping = SLIP_PERIODS;
-            obs->angle = *angle;
-            // Within the speeds the observer holds its own to (MAX_NUM_SPEED).
-            obs->speed = pbio_int_math_clamp((moved - pbio_int_math_sign(moved) * m->angle_flicker) * 1000 /
-                (obs->stuck_periods * PBIO_CONFIG_CONTROL_LOOP_TIME_MS), MAX_NUM_SPEED);
-            if (!obs->speed) {
-                obs->speed = pbio_int_math_sign(moved);
-            }
-            coulomb_friction = pbio_observer_get_friction(obs, obs->speed, speed_push);
-            torque = coulomb_friction;
-        }
-    }
-
-    // The reading also says when a motor the model has moving has stopped:
-    // a motor moving more than twice its flicker leaves its flicker of a
-    // reading, so once its reading has stayed within its flicker of one
-    // reading for 40 ms while the model went more than twice its flicker
-    // under a push static friction holds, the model stops on the reading and
-    // is held as above. Left to the model alone, a motor that stuck went on
-    // in the model at its slow friction, below the motor's, and the speed it
-    // gave the derivative was 20 to 85 deg/s on a shaft that stood for 200
-    // to 450 ms. Waiting out the differentiator's 100 ms window, a shaft that
-    // stuck was held under its breakaway for 60 to 80 ms by the derivative of
-    // the model's 75 to 96 deg/s and broke away before the stop came, so a
-    // drag followed at 60 deg/s stopped 4 times in 3 s; waiting 40 ms, it
-    // stopped none. Waiting 25 or 30 ms moved a hold's resting reading or a
-    // slow stream's trail out of bounds.
-    if (held) {
-        obs->still_travel = 0;
-    } else if (m->angle_flicker) {
-        if (pbio_int_math_abs(pbio_angle_diff_mdeg(angle, &obs->stuck_angle)) > m->angle_flicker) {
-            obs->stuck_angle = *angle;
-            obs->stuck_periods = 0;
-            obs->still_travel = 0;
-        } else {
-            obs->stuck_periods++;
-            obs->still_travel += obs->speed * PBIO_CONFIG_CONTROL_LOOP_TIME_MS / 1000;
-        }
-        if (obs->stuck_periods >= 40 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS &&
-            pbio_int_math_abs(obs->still_travel) > 2 * m->angle_flicker &&
-            pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
-            held = true;
-            obs->speed = 0;
-            obs->angle = *angle;
-            obs->stuck = true;
-            obs->stuck_angle = *angle;
-            obs->stuck_periods = 0;
-            obs->still_travel = 0;
-        }
-    }
-    if (!held) {
-        obs->stuck = false;
-    }
-
-    if (held) {
-        obs->slipping = 0;
-        int32_t torque_hold = pbio_int_math_mult_then_div(speed_push, -m->d_speed_d_torque, PRESCALE_TORQUE);
-        obs->current = pbio_int_math_clamp(0 +
-            PRESCALE_CURRENT * obs->current / m->d_current_d_current +
-            PRESCALE_VOLTAGE * model_voltage / m->d_current_d_voltage +
-            PRESCALE_TORQUE * torque_hold / m->d_current_d_torque, MAX_NUM_CURRENT);
-        return;
-    }
 
     // Get next state based on current state and input: x(k+1) = Ax(k) + Bu(k)
     // This model assumes that the actuation mode is a voltage. If the real
@@ -369,17 +219,13 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
 
     // In case of a speed transition through zero, undo (subtract) the effect
     // of friction, to avoid inducing chatter in the speed signal.
-    if ((obs->speed < 0) != (speed_next < 0)) {
-        if (!m->torque_friction_static) {
-            speed_next -= PRESCALE_TORQUE * coulomb_friction / m->d_speed_d_torque;
-        } else if (obs->speed) {
-            // With static friction, the motor stops there unless the push exceeds static friction.
-            if (pbio_int_math_abs(speed_push) <= pbio_int_math_abs(PRESCALE_TORQUE * m->torque_friction_static / m->d_speed_d_torque)) {
-                speed_next = 0;
-            } else {
-                speed_next -= PRESCALE_TORQUE * coulomb_friction / m->d_speed_d_torque;
-            }
+    if (m->torque_friction_static) {
+        // Friction can stop the shaft but cannot drive it backwards.
+        if (speed_next * pbio_int_math_sign(coulomb_friction) < 0) {
+            speed_next = 0;
         }
+    } else if ((obs->speed < 0) != (speed_next < 0)) {
+        speed_next -= PRESCALE_TORQUE * coulomb_friction / m->d_speed_d_torque;
     }
 
     // Save new state.
@@ -416,37 +262,21 @@ int32_t pbio_observer_get_max_torque(void) {
     return MAX_NUM_TORQUE;
 }
 
-// Reference speed (mdeg/s) below which a model with static friction asks the
-// feedforward for less than its share of friction (see below).
-#define FEEDFORWARD_FRICTION_SPEED (10000)
-
 /**
  * Calculates the feedforward torque needed to achieve the requested reference
  * rotational speed and acceleration.
  *
- * @param [in]  obs                 The observer instance: its model, and for
- *                                  a model with static friction its speed.
+ * @param [in]  model               The observer model instance.
  * @param [in]  rate_ref            The reference rate in mdeg/s.
  * @param [in]  acceleration_ref    The reference acceleration in mdeg/s/s.
  * @returns                         The feedforward torque in uNm.
  *
 */
-int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t rate_ref, int32_t acceleration_ref) {
+int32_t pbio_observer_get_feedforward_torque(const pbio_observer_model_t *model, int32_t rate_ref, int32_t acceleration_ref) {
 
-    const pbio_observer_model_t *model = obs->model;
     int32_t friction_compensation_torque = model->torque_friction / 2 * pbio_int_math_sign(rate_ref);
-
-    // With static friction, half the friction the model gives the motor where
-    // it is: its static friction while it stands still, less as it speeds up.
-    // A reference slower than FEEDFORWARD_FRICTION_SPEED asks for a share of it
-    // in proportion, so one coming to rest does not push at the breakaway.
     if (model->torque_friction_static) {
-        int32_t friction = obs->speed == 0 ? model->torque_friction_static : pbio_int_math_abs(pbio_observer_get_friction(obs, obs->speed, 0));
-        int32_t rate_abs = pbio_int_math_abs(rate_ref);
-        friction_compensation_torque = friction / 2 * pbio_int_math_sign(rate_ref);
-        if (rate_abs < FEEDFORWARD_FRICTION_SPEED) {
-            friction_compensation_torque = friction_compensation_torque / 100 * (rate_abs * 100 / FEEDFORWARD_FRICTION_SPEED);
-        }
+        friction_compensation_torque = moving_friction(model, rate_ref, 0);
     }
     int32_t back_emf_compensation_torque = PRESCALE_SPEED * pbio_int_math_clamp(rate_ref, MAX_NUM_SPEED) / model->d_torque_d_speed;
     int32_t acceleration_torque = PRESCALE_ACCELERATION * pbio_int_math_clamp(acceleration_ref, MAX_NUM_ACCELERATION) / model->d_torque_d_acceleration;

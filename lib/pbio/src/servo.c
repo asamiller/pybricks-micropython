@@ -76,6 +76,25 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         return err;
     }
 
+    // Correct the prediction once per sample, even if the drive base owns
+    // control. Trust half the angle residual and 1/8 of its one-tick slope.
+    // A single count at rest is ambiguous. Bound the velocity correction
+    // to one count per ten ticks so a noisy sample cannot dominate damping.
+    pbio_observer_t *obs = &srv->observer;
+    int32_t step = obs->model->encoder_step;
+    pbio_control_state_t estimate = state;
+    if (step) {
+        int32_t residual = pbio_angle_diff_mdeg(&state.position, &obs->angle);
+        pbio_angle_add_mdeg(&obs->angle, residual / 2);
+        if (obs->speed || pbio_int_math_abs(residual) > step) {
+            int32_t rate = 1000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
+            int32_t correction = pbio_int_math_clamp(residual, step) * rate / 8;
+            obs->speed += pbio_int_math_clamp(correction, step * rate / 10);
+        }
+        estimate.position = obs->angle;
+        estimate.speed_estimate = obs->speed;
+    }
+
     // Trajectory reference point
     pbio_trajectory_reference_t ref;
 
@@ -89,60 +108,10 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // Calculate feedback control signal
         pbio_dcmotor_actuation_t requested_actuation;
         bool external_pause = false;
-
-        // A motor static friction holds still cannot move while it is driven
-        // under that friction, so a reading within its flicker of the one it
-        // stood at is the reading's flicker, and control reads the motor
-        // where it stood. Read as it came, each flicker of a count turned the
-        // proportional term over, and a hold whose terms summed near zero
-        // turned its drive over 6 to 19 times a second. Driven past static
-        // friction, the motor may have broken away, and its first count is
-        // the first sign of it, so control reads it as it comes: held then, a
-        // stream's half-degree step slid on and stuck 1.1 degrees past it.
-        // The observer and every reader of the state keep the reading.
-        pbio_control_state_t state_read = state;
-        if (srv->observer.stuck &&
-            pbio_int_math_abs(pbio_angle_diff_mdeg(&state.position, &srv->observer.stuck_angle)) <= srv->observer.model->angle_flicker) {
-            pbio_dcmotor_actuation_t driven_by;
-            int32_t driven;
-            pbio_dcmotor_get_state(srv->dcmotor, &driven_by, &driven);
-            if (pbio_int_math_abs(driven) <= pbio_observer_torque_to_voltage(srv->observer.model, srv->observer.model->torque_friction_static)) {
-                state_read.position = srv->observer.stuck_angle;
-            }
-        }
-        // A motor the observer took up from standstill on its reading is read
-        // at its reference's speed while the model has it faster than that,
-        // the way the reference goes. The model takes it up at its reading's
-        // average speed from the last reading within its flicker, 135 to 140
-        // deg/s on a slip of the bench's 88013 whose shaft went 89, and the
-        // derivative of that drove the motor at its limit against the motion
-        // for a period: the shaft turned back 0.5 to 1.2 degrees while its
-        // command went on. Read at the reference's speed, the derivative lets
-        // the slip be until the model has slowed to the reference, and the
-        // position error alone acts on a shaft the slip took past it. On the
-        // virtual Technic and City hubs (2026-12-09) the jitter check's
-        // motions turned the true shaft back 0.3 degrees 10 times without it
-        // and none with it, and its varied plants 121 times and 3. Read so
-        // only while the shaft was not past its reference by more than 0 to
-        // 2.5 degrees, they did 1 to 13 times and 45 to 115: a slip's shaft
-        // is mostly past it when the model takes it up. It is read so for at
-        // most a quarter of a second (observer.c). Only a model with a flicker
-        // is taken up from standstill, so Pybricks' own run as before.
-        if (srv->observer.slipping) {
-            srv->observer.slipping--;
-            pbio_trajectory_reference_t ref_now;
-            pbio_control_get_reference(&srv->control, time_now, &state, &ref_now);
-            int32_t way = pbio_int_math_sign(ref_now.speed);
-            if (!way || srv->observer.speed * way <= ref_now.speed * way) {
-                srv->observer.slipping = 0;
-            } else {
-                state_read.speed_estimate = ref_now.speed;
-            }
-        }
-        pbio_control_update(&srv->control, time_now, &state_read, &ref, &requested_actuation, &feedback_torque, &external_pause);
+        pbio_control_update(&srv->control, time_now, &estimate, &ref, &requested_actuation, &feedback_torque, &external_pause);
 
         // Get required feedforward torque for current reference
-        feedforward_torque = pbio_observer_get_feedforward_torque(&srv->observer, ref.speed, ref.acceleration);
+        feedforward_torque = pbio_observer_get_feedforward_torque(srv->observer.model, ref.speed, ref.acceleration);
 
         // HACK: Constrain total torque to respect temporary duty_cycle limit.
         // See https://github.com/pybricks/support/issues/1069.
@@ -197,17 +166,8 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         pbio_logger_add_row(&srv->log, log_data);
     }
 
-    // Update the state observer, which a drive base drives while this servo's
-    // own control is off (observer.c).
-    srv->observer.driven = pbio_parent_exists(&srv->parent) && !pbio_control_is_active(&srv->control);
+    // Update the state observer
     pbio_observer_update(&srv->observer, time_now, &state.position, applied_actuation, voltage);
-
-    // A slip the model took up while this servo's control was off, the motor
-    // coasting under a hand or driven by a drive base, is not read at the
-    // reference of a command that starts after it.
-    if (!pbio_control_is_active(&srv->control)) {
-        srv->observer.slipping = 0;
-    }
 
     return PBIO_SUCCESS;
 }

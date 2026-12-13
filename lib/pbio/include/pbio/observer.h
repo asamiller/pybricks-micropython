@@ -42,33 +42,11 @@ typedef struct _pbio_observer_model_t {
     int32_t d_torque_d_speed;
     int32_t d_torque_d_acceleration;
     int32_t torque_friction;
-    /**
-     * Static friction (uNm): the torque a still motor holds against before it
-     * starts to move. Zero for a model with Coulomb friction alone, whose
-     * friction falls linearly to zero through standstill.
-     */
-    int32_t torque_friction_static;
-    /**
-     * Friction (uNm) just above standstill, for a model with static friction.
-     * From there it falls quadratically to torque_friction at speed_friction.
-     */
-    int32_t torque_friction_slow;
-    /**
-     * Speed (mdeg/s) from which the friction is torque_friction, for a model
-     * with static friction.
-     */
-    int32_t speed_friction;
-    /**
-     * How far (mdeg) a still motor's reading flickers, for a model with static
-     * friction: a reading that leaves the one it stood at by more than this,
-     * in the direction of the push, says the motor has started to move, and
-     * one that stays within this of one reading for 40 ms while the model
-     * goes on more than twice this says it has stopped; while static
-     * friction holds the motor and it is driven under it, control reads it
-     * where it stood as long as its reading stays within this of it. Zero:
-     * only the push says either, and control reads every reading.
-     */
-    int32_t angle_flicker;
+    // Optional measured friction curve. Zero static torque keeps the stock model.
+    int32_t torque_friction_static; // breakaway torque, uNm
+    int32_t torque_friction_slow;   // moving friction near zero, uNm
+    int32_t speed_friction;         // Stribeck speed, mdeg/s
+    int32_t encoder_step;           // sensor resolution, mdeg
 } pbio_observer_model_t;
 
 /**
@@ -147,30 +125,6 @@ typedef struct _pbio_observer_t {
      */
     uint32_t stall_start;
     /**
-     * Whether static friction holds the model still; the reading it stands
-     * at, or while it moves the reading it last came within its flicker of;
-     * the control periods since the reading was last within the model's
-     * flicker of it, or while it moves those it has stayed within it; and how
-     * far (mdeg) the model has gone while the reading stayed within it.
-     */
-    bool stuck;
-    pbio_angle_t stuck_angle;
-    int32_t stuck_periods;
-    int32_t still_travel;
-    /**
-     * The control periods left in which the servo's control may read the motor
-     * at its reference's speed, from when the model took it up from standstill
-     * on its reading (see servo.c); zero once a stop, a slower reference or the
-     * end of the servo's control has come.
-     */
-    uint8_t slipping;
-    /**
-     * Whether a drive base drives the motor, its servo's own control off
-     * (see servo.c): a model with a flicker that static friction holds then
-     * moves only on its reading.
-     */
-    bool driven;
-    /**
      * Model parameters used by this model.
      */
     const pbio_observer_model_t *model;
@@ -191,7 +145,7 @@ int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbi
 // Model conversion functions:
 
 int32_t pbio_observer_get_max_torque(void);
-int32_t pbio_observer_get_feedforward_torque(const pbio_observer_t *obs, int32_t rate_ref, int32_t acceleration_ref);
+int32_t pbio_observer_get_feedforward_torque(const pbio_observer_model_t *model, int32_t rate_ref, int32_t acceleration_ref);
 int32_t pbio_observer_torque_to_voltage(const pbio_observer_model_t *model, int32_t desired_torque);
 int32_t pbio_observer_voltage_to_torque(const pbio_observer_model_t *model, int32_t voltage);
 
