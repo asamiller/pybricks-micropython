@@ -76,15 +76,6 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         return err;
     }
 
-    // Correct once per sample even when a drive base owns control.
-    // Preserve raw state for the differentiator and logging.
-    pbio_control_state_t estimate = state;
-    if (srv->observer.model->encoder_step) {
-        pbio_observer_correct(&srv->observer, &state.position);
-        estimate.position = srv->observer.angle;
-        estimate.speed_estimate = srv->observer.speed;
-    }
-
     // Trajectory reference point
     pbio_trajectory_reference_t ref;
 
@@ -98,7 +89,7 @@ static pbio_error_t pbio_servo_update(pbio_servo_t *srv) {
         // Calculate feedback control signal
         pbio_dcmotor_actuation_t requested_actuation;
         bool external_pause = false;
-        pbio_control_update(&srv->control, time_now, &estimate, &ref, &requested_actuation, &feedback_torque, &external_pause);
+        pbio_control_update(&srv->control, time_now, &state, &ref, &requested_actuation, &feedback_torque, &external_pause);
 
         // Get required feedforward torque for current reference
         feedforward_torque = pbio_observer_get_feedforward_torque(srv->observer.model, ref.speed, ref.acceleration);

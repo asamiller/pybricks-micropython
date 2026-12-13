@@ -142,27 +142,6 @@ int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbi
     return pbio_int_math_clamp(feedback_voltage_abs * pbio_int_math_sign(error), MAX_NUM_VOLTAGE);
 }
 
-// Trust half the position residual and 1/8 of its one-tick slope.
-// One encoder step at rest is ambiguous. Limit velocity corrections to
-// one count per ten ticks so a noisy sample cannot dominate damping.
-void pbio_observer_correct(pbio_observer_t *obs, const pbio_angle_t *angle) {
-    int32_t step = obs->model->encoder_step;
-    int32_t residual = pbio_angle_diff_mdeg(angle, &obs->angle);
-    pbio_angle_add_mdeg(&obs->angle, residual / 2);
-    if (obs->speed || pbio_int_math_abs(residual) > step) {
-        int32_t rate = 1000 / PBIO_CONFIG_CONTROL_LOOP_TIME_MS;
-        int32_t correction = pbio_int_math_clamp(residual, step) * rate / 8;
-        obs->speed = pbio_int_math_clamp(obs->speed + pbio_int_math_clamp(correction, step * rate / 10), MAX_NUM_SPEED);
-    }
-}
-
-// Use the same moving friction for prediction and feedforward.
-static int32_t moving_friction(const pbio_observer_model_t *model, int32_t speed, int32_t push) {
-    float ratio = (float)speed / model->speed_friction;
-    int32_t extra = model->torque_friction_slow - model->torque_friction;
-    return pbio_int_math_sign(speed ? speed : push) * (int32_t)(model->torque_friction + extra * expf(-ratio * ratio));
-}
-
 /**
  * Predicts next system state and corrects the model using a measurement.
  *
@@ -196,18 +175,6 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
         pbio_int_math_abs(obs->speed) * m->torque_friction / obs->settings.coulomb_friction_speed_cutoff
         );
 
-    if (m->torque_friction_static) {
-        // The servo already corrected the prediction with the encoder.
-        model_voltage = voltage;
-        int32_t threshold = pbio_observer_torque_to_voltage(m, m->torque_friction_static);
-        if (!obs->speed && pbio_int_math_abs(voltage) < threshold) {
-            // Approximate winding current with the one-tick voltage response.
-            obs->current = PRESCALE_VOLTAGE * voltage / m->d_current_d_voltage;
-            return;
-        }
-        coulomb_friction = moving_friction(m, obs->speed, voltage);
-    }
-
     // Total torque equals friction plus any known external torques (currently none).
     int32_t torque = coulomb_friction;
 
@@ -233,12 +200,7 @@ void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_
 
     // In case of a speed transition through zero, undo (subtract) the effect
     // of friction, to avoid inducing chatter in the speed signal.
-    if (m->torque_friction_static) {
-        // Friction can stop the shaft but cannot drive it backwards.
-        if (speed_next * pbio_int_math_sign(coulomb_friction) < 0) {
-            speed_next = 0;
-        }
-    } else if ((obs->speed < 0) != (speed_next < 0)) {
+    if ((obs->speed < 0) != (speed_next < 0)) {
         speed_next -= PRESCALE_TORQUE * coulomb_friction / m->d_speed_d_torque;
     }
 
@@ -289,9 +251,6 @@ int32_t pbio_observer_get_max_torque(void) {
 int32_t pbio_observer_get_feedforward_torque(const pbio_observer_model_t *model, int32_t rate_ref, int32_t acceleration_ref) {
 
     int32_t friction_compensation_torque = model->torque_friction / 2 * pbio_int_math_sign(rate_ref);
-    if (model->torque_friction_static) {
-        friction_compensation_torque = moving_friction(model, rate_ref, 0);
-    }
     int32_t back_emf_compensation_torque = PRESCALE_SPEED * pbio_int_math_clamp(rate_ref, MAX_NUM_SPEED) / model->d_torque_d_speed;
     int32_t acceleration_torque = PRESCALE_ACCELERATION * pbio_int_math_clamp(acceleration_ref, MAX_NUM_ACCELERATION) / model->d_torque_d_acceleration;
 

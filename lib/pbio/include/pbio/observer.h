@@ -42,11 +42,6 @@ typedef struct _pbio_observer_model_t {
     int32_t d_torque_d_speed;
     int32_t d_torque_d_acceleration;
     int32_t torque_friction;
-    // Optional measured friction curve. Zero static torque keeps the stock model.
-    int32_t torque_friction_static; // breakaway torque, uNm
-    int32_t torque_friction_slow;   // moving friction near zero, uNm
-    int32_t speed_friction;         // Stribeck speed, mdeg/s
-    int32_t encoder_step;           // sensor resolution, mdeg
 } pbio_observer_model_t;
 
 /**
@@ -138,7 +133,6 @@ typedef struct _pbio_observer_t {
 
 void pbio_observer_reset(pbio_observer_t *obs, const pbio_angle_t *angle);
 void pbio_observer_get_estimated_state(const pbio_observer_t *obs, int32_t *speed_num, pbio_angle_t *angle_est, int32_t *speed_est);
-void pbio_observer_correct(pbio_observer_t *obs, const pbio_angle_t *angle);
 void pbio_observer_update(pbio_observer_t *obs, uint32_t time, const pbio_angle_t *angle, pbio_dcmotor_actuation_t actuation, int32_t voltage);
 bool pbio_observer_is_stalled(const pbio_observer_t *obs, uint32_t time, uint32_t *stall_duration);
 int32_t pbio_observer_get_feedback_voltage(const pbio_observer_t *obs, const pbio_angle_t *angle);

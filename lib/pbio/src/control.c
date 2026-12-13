@@ -176,10 +176,8 @@ void pbio_control_get_reference(pbio_control_t *ctl, uint32_t time_now, const pb
 static int32_t pbio_control_get_pid_kp(const pbio_control_settings_t *settings, int32_t position_error, int32_t target_error, int32_t abs_command_speed) {
 
     // Reduced kp values are only needed for some motors under slow speed
-    // conditions. For everything else, use the default kp value. A kp of zero
-    // is zero at every error: below, it makes both saturation errors zero, so
-    // a target error of zero would divide by the zero span between them.
-    if (abs_command_speed >= settings->pid_kp_low_speed_threshold || position_error == 0 || settings->pid_kp == 0) {
+    // conditions. For everything else, use the default kp value.
+    if (abs_command_speed >= settings->pid_kp_low_speed_threshold || position_error == 0) {
         return settings->pid_kp;
     }
 
@@ -662,6 +660,22 @@ pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, u
     }
 
     return _pbio_control_start_position_control(ctl, time_now, state, &target, pbio_control_settings_app_to_ctl(&ctl->settings, speed), on_completion, allow_trajectory_shift);
+}
+
+/**
+ * Follow a continuously supplied position and velocity (control units).
+ * Extrapolate at constant velocity between samples. The caller owns the
+ * update deadline, speed limits and the transition to a finite maneuver.
+ */
+void pbio_control_track_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *position, int32_t speed) {
+    pbio_trajectory_command_t command = {
+        .time_start = pbio_control_get_ref_time(ctl, time_now),
+        .position_start = *position,
+        .speed_target = speed,
+        .continue_running = true,
+    };
+    pbio_trajectory_make_constant(&ctl->trajectory, &command);
+    pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_POSITION, PBIO_CONTROL_ON_COMPLETION_HOLD);
 }
 
 /**
