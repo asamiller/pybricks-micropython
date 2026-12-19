@@ -126,6 +126,39 @@ typedef enum {
 } pbio_control_status_flag_t;
 
 /**
+ * A reference supplied by the application in place of a trajectory.
+ *
+ * It is called from the control update with the time since the reference
+ * started, on the controller's reference clock, which stands still while the
+ * controller is paused at its torque limit. It fills in position, speed and
+ * acceleration (control units); @p ref->time is already set. It may be asked
+ * for the same time twice and must then give the same answer.
+ *
+ * A supplied reference at the limit holds no lead. While one is followed,
+ * the controller pauses at its torque limit whether the reference speeds up
+ * or slows (a trajectory keeps the stock rule, which leaves a blocked motor
+ * unpaused while its reference decelerates): a shape that slows for most of
+ * its time would otherwise run on ahead of a blocked shaft. And what
+ * replaces or turns back a supplied reference while the controller is at its
+ * limit (pbio_control_is_at_limit()) starts from the shaft's measured
+ * position and speed, as a start with no control active does: the starts
+ * that end a supplied reference do so here, and the application does so for
+ * the references it supplies. A stop that holds is the stock one: it holds
+ * where the reference stands, at most the lead the pause left it.
+ *
+ * @param [in]  context   What the application passed when it started.
+ * @param [in]  time      Reference time since the start (ticks).
+ * @param [out] ref       The reference at that time.
+ */
+typedef void (*pbio_control_reference_func_t)(void *context, uint32_t time, pbio_trajectory_reference_t *ref);
+
+/**
+ * Duration of a supplied reference that has no end time. It is complete
+ * wherever the tolerances of its end say, and its end can be moved.
+ */
+#define PBIO_CONTROL_REFERENCE_ENDLESS (0)
+
+/**
  * Controller status and state.
  */
 typedef struct _pbio_control_t {
@@ -148,6 +181,16 @@ typedef struct _pbio_control_t {
      */
     pbio_trajectory_t trajectory;
     /**
+     * Reference supplied by the application, or NULL to follow the
+     * trajectory. While it is set, the trajectory holds only the envelope of
+     * the motion: its start time, duration, end and commanded speed.
+     */
+    pbio_control_reference_func_t reference;
+    /**
+     * Context passed to the supplied reference.
+     */
+    void *reference_context;
+    /**
      * Integrator of the speed error. Used when timed speed control is active.
      */
     pbio_speed_integrator_t speed_integrator;
@@ -167,6 +210,13 @@ typedef struct _pbio_control_t {
      * Control state flags such as being on target and/or being stalled.
      */
     pbio_control_status_flag_t status;
+    /**
+     * Whether the proportional torque of the last update was at the limit
+     * from which the controller pauses (the first clause of its pause rule,
+     * for position and timed control alike). Read it with
+     * pbio_control_is_at_limit().
+     */
+    bool at_limit;
 } pbio_control_t;
 
 // Time and reference functions:
@@ -195,15 +245,22 @@ bool pbio_control_type_is_position(const pbio_control_t *ctl);
 bool pbio_control_type_is_time(const pbio_control_t *ctl);
 bool pbio_control_is_stalled(const pbio_control_t *ctl, uint32_t *stall_duration);
 bool pbio_control_is_done(const pbio_control_t *ctl);
+bool pbio_control_is_at_limit(const pbio_control_t *ctl);
 pbio_dcmotor_actuation_t pbio_control_passive_completion_to_actuation_type(pbio_control_on_completion_t on_completion);
 
 // Start new control command:
 
 pbio_error_t pbio_control_start_position_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, int32_t position, int32_t speed, pbio_control_on_completion_t on_completion);
 pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, int32_t distance, int32_t speed, pbio_control_on_completion_t on_completion, bool allow_trajectory_shift);
-void pbio_control_track_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *position, int32_t speed);
 pbio_error_t pbio_control_start_position_control_hold(pbio_control_t *ctl, uint32_t time_now, int32_t position);
+pbio_error_t pbio_control_start_position_control_fine(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, const pbio_angle_t *target, int32_t speed, pbio_control_on_completion_t on_completion);
 pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion);
+
+// Follow a reference supplied by the application:
+
+pbio_error_t pbio_control_start_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *start, const pbio_angle_t *end, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion, pbio_control_reference_func_t reference, void *context);
+void pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end);
+bool pbio_control_follows_reference(const pbio_control_t *ctl, pbio_control_reference_func_t reference, const void *context);
 
 #endif // _PBIO_CONTROL_H_
 

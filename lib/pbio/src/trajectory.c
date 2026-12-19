@@ -215,6 +215,40 @@ void pbio_trajectory_make_constant(pbio_trajectory_t *trj, const pbio_trajectory
 }
 
 /**
+ * Initializes a trajectory struct as the envelope of a reference that the
+ * application supplies: where and when it starts, how long it takes, where it
+ * ends at rest, and the commanded speed. The points in between are not here.
+ *
+ * @param [out] trj     An uninitialized trajectory to hold the result. It is
+ *                      written only on success.
+ * @param [in]  c       The command to use: time_start, position_start,
+ *                      position_end, duration and speed_target.
+ * @returns             ::PBIO_ERROR_INVALID_ARG if the angle, the duration or
+ *                      the speed is more than a trajectory can hold,
+ *                      otherwise ::PBIO_SUCCESS.
+ */
+pbio_error_t pbio_trajectory_make_envelope(pbio_trajectory_t *trj, const pbio_trajectory_command_t *c) {
+
+    // Refuse what the asserts of this module would not accept.
+    if (!pbio_angle_diff_is_small(&c->position_end, &c->position_start) ||
+        c->duration >= TIME_MAX ||
+        pbio_int_math_abs(c->speed_target) > to_control_speed(SPEED_MAX)) {
+        return PBIO_ERROR_INVALID_ARG;
+    }
+    int32_t th3 = pbio_angle_diff_mdeg(&c->position_end, &c->position_start);
+    if (pbio_int_math_abs(th3) >= ANGLE_MAX) {
+        return PBIO_ERROR_INVALID_ARG;
+    }
+
+    *trj = (pbio_trajectory_t) {0};
+    pbio_trajectory_set_start(&trj->start, c);
+    trj->t3 = TO_TRAJECTORY_TIME(c->duration);
+    trj->th3 = th3;
+    trj->wu = to_trajectory_speed(c->speed_target);
+    return PBIO_SUCCESS;
+}
+
+/**
  * Gets the traversed angle when accelerating from one speed value to another.
  *
  * Divides speed^2 by acceleration*2, giving angle.
@@ -309,14 +343,6 @@ static int32_t mul_w_by_t(int32_t w, int32_t t) {
     assert_speed_rel(w);
 
     return pbio_int_math_mult_then_div(w, t, 100);
-}
-
-/** Constant velocity for one bounded interval, then hold the endpoint. */
-void pbio_trajectory_make_sample(pbio_trajectory_t *trj, const pbio_trajectory_command_t *c) {
-    pbio_trajectory_make_constant(trj, c);
-    trj->t2 = trj->t3 = TO_TRAJECTORY_TIME(c->duration);
-    trj->th2 = trj->th3 = mul_w_by_t(trj->w1, trj->t3);
-    trj->w3 = 0;
 }
 
 /**

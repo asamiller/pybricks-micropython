@@ -728,6 +728,87 @@ pbio_error_t pbio_servo_run_target(pbio_servo_t *srv, int32_t speed, int32_t tar
 }
 
 /**
+ * Runs the servo at a given speed to a given target angle and stops there,
+ * with the target and the speed in control units, so a target between two
+ * whole degrees is reached as given. A start that fails leaves the servo
+ * doing what it did.
+ *
+ * @param [in]  srv            The control instance.
+ * @param [in]  speed          Top angular velocity (control units). If zero, servo is stopped.
+ * @param [in]  target         Angle to run to (control units).
+ * @param [in]  on_completion  What to do after becoming stationary at the target angle.
+ * @return                     Error code.
+ */
+pbio_error_t pbio_servo_run_target_fine(pbio_servo_t *srv, int32_t speed, const pbio_angle_t *target, pbio_control_on_completion_t on_completion) {
+
+    // Don't allow new user command if update loop not registered.
+    if (!pbio_servo_update_loop_is_running(srv)) {
+        return PBIO_ERROR_NO_DEV;
+    }
+
+    // Stop parent object that uses this motor, if any.
+    pbio_error_t err = pbio_parent_stop(&srv->parent, false);
+    if (err != PBIO_SUCCESS) {
+        return err;
+    }
+
+    // Get current time
+    uint32_t time_now = pbio_control_get_time_ticks();
+
+    // Read the physical and estimated state
+    pbio_control_state_t state;
+    err = pbio_servo_get_state_control(srv, &state);
+    if (err != PBIO_SUCCESS) {
+        return err;
+    }
+
+    // As pbio_servo_run_target() does for zero speed.
+    if (speed == 0) {
+        return pbio_servo_run_angle(srv, speed, 0, on_completion);
+    }
+
+    return pbio_control_start_position_control_fine(&srv->control, time_now, &state, target, speed, on_completion);
+}
+
+/**
+ * Makes the servo follow a reference that the application supplies in place
+ * of a trajectory. See pbio_control_start_reference().
+ *
+ * @param [in]  srv            The control instance.
+ * @param [in]  start          Where the reference starts (control units).
+ * @param [in]  end            Where the reference ends at rest (control units).
+ * @param [in]  duration       How long it takes (ticks), or ::PBIO_CONTROL_REFERENCE_ENDLESS.
+ * @param [in]  speed          The commanded speed (control units).
+ * @param [in]  on_completion  What to do when reaching the end.
+ * @param [in]  reference      The reference.
+ * @param [in]  context        Passed to @p reference.
+ * @return                     Error code.
+ */
+pbio_error_t pbio_servo_follow_reference(pbio_servo_t *srv, const pbio_angle_t *start, const pbio_angle_t *end, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion, pbio_control_reference_func_t reference, void *context) {
+
+    // Don't allow new user command if update loop not registered.
+    if (!pbio_servo_update_loop_is_running(srv)) {
+        return PBIO_ERROR_NO_DEV;
+    }
+
+    // Stop parent object that uses this motor, if any.
+    pbio_error_t err = pbio_parent_stop(&srv->parent, false);
+    if (err != PBIO_SUCCESS) {
+        return err;
+    }
+
+    // Read the physical and estimated state, as every start does, so a servo
+    // that cannot be read starts nothing.
+    pbio_control_state_t state;
+    err = pbio_servo_get_state_control(srv, &state);
+    if (err != PBIO_SUCCESS) {
+        return err;
+    }
+
+    return pbio_control_start_reference(&srv->control, pbio_control_get_time_ticks(), start, end, duration, speed, on_completion, reference, context);
+}
+
+/**
  * Runs the servo at a given speed by a given angle and stops there.
  *
  * The following convention is used for speed and angle signs:

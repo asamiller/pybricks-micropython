@@ -148,6 +148,88 @@ static bool pbio_control_check_completion(const pbio_control_t *ctl, uint32_t ti
 }
 
 /**
+ * Gets the reference at a reference time: from the supplied reference while
+ * one is set, else from the trajectory.
+ *
+ * A supplied reference that has run its duration is replaced here by a
+ * trajectory at rest on its end, so that holding there, completion and every
+ * later start are the unchanged trajectory code.
+ *
+ * @param [in]  ctl              Control status structure.
+ * @param [in]  time_ref         Reference time (ticks).
+ * @param [out] ref              Reference at that time.
+ */
+static void pbio_control_reference_at(pbio_control_t *ctl, uint32_t time_ref, pbio_trajectory_reference_t *ref) {
+
+    if (ctl->reference) {
+        uint32_t time = time_ref - ctl->trajectory.start.time;
+        uint32_t duration = pbio_trajectory_get_duration(&ctl->trajectory);
+        if (duration == PBIO_CONTROL_REFERENCE_ENDLESS || time < duration) {
+            ref->time = time_ref;
+            ctl->reference(ctl->reference_context, time, ref);
+            return;
+        }
+
+        // Keep the commanded speed, as a finished trajectory keeps its own.
+        int32_t wu = ctl->trajectory.wu;
+        pbio_trajectory_reference_t end;
+        pbio_trajectory_get_endpoint(&ctl->trajectory, &end);
+        pbio_trajectory_command_t command = {
+            .time_start = end.time,
+            .position_start = end.position,
+        };
+        pbio_trajectory_make_constant(&ctl->trajectory, &command);
+        ctl->trajectory.wu = wu;
+        ctl->reference = NULL;
+    }
+
+    pbio_trajectory_get_reference(&ctl->trajectory, time_ref, ref);
+}
+
+/**
+ * Ends a supplied reference by replacing it with a trajectory that continues
+ * through its current point at its current speed. The trajectory starts that
+ * begin with this then see an ordinary reference to branch off from.
+ *
+ * At the limit a supplied reference holds no lead (control.h): there it is
+ * ended with no control left active, so the start that follows plans from the
+ * measured state on the wall clock and resets its integrator, by its own
+ * unchanged branch for a controller that was not running.
+ *
+ * @param [in]  ctl              Control status structure.
+ * @param [in]  time_now         Wall time (ticks).
+ */
+static void pbio_control_land_reference(pbio_control_t *ctl, uint32_t time_now) {
+
+    if (!ctl->reference) {
+        return;
+    }
+
+    if (ctl->at_limit) {
+        ctl->reference = NULL;
+        ctl->type = PBIO_CONTROL_TYPE_NONE;
+        return;
+    }
+
+    // This lands it on its end if its duration is over.
+    uint32_t time_ref = pbio_control_get_ref_time(ctl, time_now);
+    pbio_trajectory_reference_t ref;
+    pbio_control_reference_at(ctl, time_ref, &ref);
+    if (!ctl->reference) {
+        return;
+    }
+
+    pbio_trajectory_command_t command = {
+        .time_start = time_ref,
+        .position_start = ref.position,
+        .speed_target = ref.speed,
+        .continue_running = true,
+    };
+    pbio_trajectory_make_constant(&ctl->trajectory, &command);
+    ctl->reference = NULL;
+}
+
+/**
  * Gets the position, speed, and acceleration, on the reference trajectory.
  *
  * This expands the lower-level pbio_trajectory_get_reference(), by
@@ -162,7 +244,7 @@ static bool pbio_control_check_completion(const pbio_control_t *ctl, uint32_t ti
 void pbio_control_get_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, pbio_trajectory_reference_t *ref) {
 
     // Get reference state, compensating for any time shift in position control.
-    pbio_trajectory_get_reference(&ctl->trajectory, pbio_control_get_ref_time(ctl, time_now), ref);
+    pbio_control_reference_at(ctl, pbio_control_get_ref_time(ctl, time_now), ref);
 
     // For timed control, further compensate reference position for the shift
     // in the speed integrator that may have been incurred due to load.
@@ -247,11 +329,17 @@ void pbio_control_update(
 
     // Get reference signals at the reference time point in the trajectory.
     // This compensates for any time we may have spent pausing when the motor was stalled.
-    pbio_trajectory_get_reference(&ctl->trajectory, pbio_control_get_ref_time(ctl, time_now), ref);
+    pbio_control_reference_at(ctl, pbio_control_get_ref_time(ctl, time_now), ref);
 
     // Get reference point we want to be at in the end, to check for completion.
     pbio_trajectory_reference_t ref_end;
     pbio_trajectory_get_endpoint(&ctl->trajectory, &ref_end);
+
+    // A supplied reference without an end time is due at any time, so it is
+    // complete wherever the tolerances of its end say.
+    if (ctl->reference && pbio_trajectory_get_duration(&ctl->trajectory) == PBIO_CONTROL_REFERENCE_ENDLESS) {
+        ref_end.time = ref->time;
+    }
 
     // Get position and speed error
     int32_t position_error = pbio_angle_diff_mdeg(&ref->position, &state->position);
@@ -299,14 +387,20 @@ void pbio_control_update(
     // direction error check below to avoid false reverses near zero.
     int32_t speed_for_direction_check = pbio_int_math_abs(state->speed) < ctl->settings.stall_speed_limit ? 0 : state->speed;
 
+    // Whether the proportional torque is beyond maximum windup torque, kept
+    // for the application and for the starts that end a supplied reference.
+    ctl->at_limit = pbio_int_math_abs(torque_proportional) >= max_windup_torque;
+
     // Position anti-windup: pause trajectory or integration if falling behind despite using maximum torque
     bool pause_integration =
         // Pause if proportional torque is beyond maximum windup torque:
-        pbio_int_math_abs(torque_proportional) >= max_windup_torque &&
+        ctl->at_limit &&
         // But not if we're trying to run in the other direction (else we can get unstuck by just reversing).
         pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->speed - speed_for_direction_check) &&
         // But not if we should be accelerating in the other direction (else we can get unstuck by just reversing).
-        pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->acceleration);
+        // A supplied reference slows as part of its shape, for most of its time under some, so it is paused
+        // all the same: it turns back by its speed (above), and is asked back by a new start (control.h).
+        (ctl->reference || pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->acceleration));
 
     // Position anti-windup in case of angle control (accumulated position error may not get too high)
     if (pbio_control_type_is_position(ctl)) {
@@ -423,6 +517,8 @@ void pbio_control_update(
  */
 void pbio_control_stop(pbio_control_t *ctl) {
     ctl->type = PBIO_CONTROL_TYPE_NONE;
+    ctl->reference = NULL;
+    ctl->at_limit = false;
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_COMPLETE, true);
     pbio_control_status_set(ctl, PBIO_CONTROL_STATUS_STALLED, false);
     ctl->pid_average = 0;
@@ -495,7 +591,48 @@ void pbio_control_reset(pbio_control_t *ctl) {
     // subsequent maneuvers, so nothing else needs to be reset explicitly.
 }
 
-static pbio_error_t _pbio_control_start_position_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, const pbio_angle_t *target, int32_t speed, pbio_control_on_completion_t on_completion, bool allow_trajectory_shift) {
+/**
+ * What a start that ends a supplied reference puts back if it is refused.
+ */
+typedef struct {
+    pbio_trajectory_t trajectory;
+    pbio_control_reference_func_t reference;
+    pbio_control_type_t type;
+} pbio_control_kept_t;
+
+/**
+ * Ends a supplied reference for the start that follows, which then branches
+ * off from it or, at the limit, plans from the measured state.
+ *
+ * @param [in]  ctl              Control status structure.
+ * @param [in]  time_now         Wall time (ticks).
+ * @param [out] kept             What to put back if that start is refused.
+ */
+static void pbio_control_end_reference(pbio_control_t *ctl, uint32_t time_now, pbio_control_kept_t *kept) {
+    kept->trajectory = ctl->trajectory;
+    kept->reference = ctl->reference;
+    kept->type = ctl->type;
+    pbio_control_land_reference(ctl, time_now);
+}
+
+/**
+ * Leaves the controller exactly as it was if the start was refused.
+ *
+ * @param [in]  ctl              Control status structure.
+ * @param [in]  kept             What pbio_control_end_reference() kept.
+ * @param [in]  err              What the start answered.
+ * @return                       @p err.
+ */
+static pbio_error_t pbio_control_started(pbio_control_t *ctl, const pbio_control_kept_t *kept, pbio_error_t err) {
+    if (err != PBIO_SUCCESS) {
+        ctl->trajectory = kept->trajectory;
+        ctl->reference = kept->reference;
+        ctl->type = kept->type;
+    }
+    return err;
+}
+
+static pbio_error_t pbio_control_plan_position_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, const pbio_angle_t *target, int32_t speed, pbio_control_on_completion_t on_completion, bool allow_trajectory_shift) {
 
     pbio_error_t err;
 
@@ -584,6 +721,19 @@ static pbio_error_t _pbio_control_start_position_control(pbio_control_t *ctl, ui
     return PBIO_SUCCESS;
 }
 
+// A supplied reference ends at a position start. If the start is refused, the
+// reference goes on as if the start had never been asked.
+static pbio_error_t _pbio_control_start_position_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, const pbio_angle_t *target, int32_t speed, pbio_control_on_completion_t on_completion, bool allow_trajectory_shift) {
+
+    if (!ctl->reference) {
+        return pbio_control_plan_position_control(ctl, time_now, state, target, speed, on_completion, allow_trajectory_shift);
+    }
+
+    pbio_control_kept_t kept;
+    pbio_control_end_reference(ctl, time_now, &kept);
+    return pbio_control_started(ctl, &kept, pbio_control_plan_position_control(ctl, time_now, state, target, speed, on_completion, allow_trajectory_shift));
+}
+
 /**
  * Starts the controller to run to a given target position.
  *
@@ -634,7 +784,10 @@ pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, u
     // to compute the position target by adding the increment.
     pbio_angle_t target;
 
-    if (pbio_control_is_active(ctl)) {
+    if (ctl->reference && ctl->at_limit) {
+        // A supplied reference at the limit holds no lead (control.h).
+        pbio_angle_sum(&state->position, &increment, &target);
+    } else if (pbio_control_is_active(ctl)) {
         // If control is already active, restart from current reference.
         pbio_trajectory_reference_t ref;
         pbio_control_get_reference(ctl, time_now, state, &ref);
@@ -663,22 +816,6 @@ pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, u
 }
 
 /**
- * Follow a continuously supplied position and velocity (control units).
- * Extrapolate for at most two samples, so a missed service deadline
- * cannot turn a moving reference into an indefinite run.
- */
-void pbio_control_track_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *position, int32_t speed) {
-    pbio_trajectory_command_t command = {
-        .time_start = pbio_control_get_ref_time(ctl, time_now),
-        .position_start = *position,
-        .speed_target = speed,
-        .duration = 2 * PBIO_CONFIG_CONTROL_LOOP_TIME_MS * PBIO_TRAJECTORY_TICKS_PER_MS,
-    };
-    pbio_trajectory_make_sample(&ctl->trajectory, &command);
-    pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_POSITION, PBIO_CONTROL_ON_COMPLETION_HOLD);
-}
-
-/**
  * Starts the controller and holds at the given position.
  *
  * This is similar to starting position control, but it skips the trajectory
@@ -700,13 +837,132 @@ pbio_error_t pbio_control_start_position_control_hold(pbio_control_t *ctl, uint3
     pbio_control_settings_app_to_ctl_long(&ctl->settings, position, &command.position_start);
     pbio_control_settings_app_to_ctl_long(&ctl->settings, position, &command.position_end);
 
-    // Holding means staying at a constant trajectory.
+    // Holding means staying at a constant trajectory. A supplied reference ends.
     pbio_trajectory_make_constant(&ctl->trajectory, &command);
+    ctl->reference = NULL;
 
     // Activate control type and reset integrators if needed.
     pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_POSITION, PBIO_CONTROL_ON_COMPLETION_HOLD);
 
     return PBIO_SUCCESS;
+}
+
+/**
+ * Starts the controller to run to a given target position, given in control
+ * units, so a target between two application steps is reached as given.
+ *
+ * Unlike the other starts, a start that fails leaves the controller exactly
+ * as it was, whatever it was following.
+ *
+ * @param [in]  ctl            The control instance.
+ * @param [in]  time_now       The wall time (ticks).
+ * @param [in]  state          The current state of the system being controlled (control units).
+ * @param [in]  target         The target position to run to (control units).
+ * @param [in]  speed          The top speed on the way to the target (control units). The sign is ignored. If zero, default speed is used.
+ * @param [in]  on_completion  What to do when reaching the target position.
+ * @return                     Error code.
+ */
+pbio_error_t pbio_control_start_position_control_fine(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, const pbio_angle_t *target, int32_t speed, pbio_control_on_completion_t on_completion) {
+
+    pbio_control_kept_t kept;
+    pbio_control_end_reference(ctl, time_now, &kept);
+    return pbio_control_started(ctl, &kept, pbio_control_plan_position_control(ctl, time_now, state, target, speed, on_completion, true));
+}
+
+/**
+ * Starts the controller to follow a reference that the application supplies
+ * in place of a trajectory. This is position control: the same feedback,
+ * pausing at the torque limit, completion and on-completion action as a
+ * trajectory to the same end.
+ *
+ * The reference starts on the reference clock of position control that is
+ * already active, else at @p time_now. After @p duration it is at rest on
+ * @p end. With ::PBIO_CONTROL_REFERENCE_ENDLESS it has no end time: it is
+ * complete wherever the tolerances of its end say, and its end can be moved
+ * with pbio_control_set_reference_end(). It has no end to remember either,
+ * so it is refused with a smart coast or a smart brake, which would never
+ * be taken.
+ *
+ * Started while the controller is at its limit (pbio_control_is_at_limit()),
+ * it starts as with no control active: at @p time_now, the integrator reset
+ * and the pause lifted. The application then gives it the measured position
+ * as @p start (control.h).
+ *
+ * Any other start, and any stop, ends the supplied reference. A start that
+ * fails leaves the controller exactly as it was.
+ *
+ * @param [in]  ctl            The control instance.
+ * @param [in]  time_now       The wall time (ticks).
+ * @param [in]  start          Where the reference starts (control units).
+ * @param [in]  end            Where the reference ends at rest (control units).
+ * @param [in]  duration       How long it takes (ticks), or ::PBIO_CONTROL_REFERENCE_ENDLESS.
+ * @param [in]  speed          The commanded speed (control units), as for a trajectory.
+ * @param [in]  on_completion  What to do when reaching the end.
+ * @param [in]  reference      The reference.
+ * @param [in]  context        Passed to @p reference.
+ * @return                     ::PBIO_ERROR_INVALID_ARG if there is no reference or the
+ *                             envelope is more than a trajectory can hold, otherwise ::PBIO_SUCCESS.
+ */
+pbio_error_t pbio_control_start_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *start, const pbio_angle_t *end, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion, pbio_control_reference_func_t reference, void *context) {
+
+    if (!reference || (duration == PBIO_CONTROL_REFERENCE_ENDLESS && pbio_control_on_completion_is_passive_smart(on_completion))) {
+        return PBIO_ERROR_INVALID_ARG;
+    }
+
+    bool at_limit = pbio_control_is_at_limit(ctl);
+    pbio_trajectory_command_t command = {
+        .time_start = at_limit ? time_now : pbio_control_get_ref_time(ctl, time_now),
+        .position_start = *start,
+        .position_end = *end,
+        .duration = duration,
+        .speed_target = speed,
+    };
+    pbio_error_t err = pbio_trajectory_make_envelope(&ctl->trajectory, &command);
+    if (err != PBIO_SUCCESS) {
+        return err;
+    }
+    ctl->reference = reference;
+    ctl->reference_context = context;
+    if (at_limit) {
+        // As a start with no control active: the type set below resets the integrator.
+        ctl->type = PBIO_CONTROL_TYPE_NONE;
+    }
+
+    // Activate control type and reset integrators if needed.
+    pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_POSITION, on_completion);
+
+    return PBIO_SUCCESS;
+}
+
+/**
+ * Moves the end of the supplied reference, which the controller uses to judge
+ * completion and to adjust its feedback near the end.
+ *
+ * @param [in]  ctl            The control instance.
+ * @param [in]  end            The new end (control units).
+ */
+void pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end) {
+
+    if (!ctl->reference) {
+        return;
+    }
+
+    // Only the end of an envelope is read from its positions, so place the
+    // envelope on the new end. Any end is then one a trajectory can hold.
+    ctl->trajectory.start.position = *end;
+    ctl->trajectory.th3 = 0;
+}
+
+/**
+ * Checks whether the controller is following the given supplied reference.
+ *
+ * @param [in]  ctl            The control instance.
+ * @param [in]  reference      The reference.
+ * @param [in]  context        The context it was started with.
+ * @return                     True if it is still what the controller follows.
+ */
+bool pbio_control_follows_reference(const pbio_control_t *ctl, pbio_control_reference_func_t reference, const void *context) {
+    return reference && ctl->reference == reference && ctl->reference_context == context;
 }
 
 /**
@@ -720,7 +976,7 @@ pbio_error_t pbio_control_start_position_control_hold(pbio_control_t *ctl, uint3
  * @param [in]  on_completion   What to do when duration is over.
  * @return                      Error code.
  */
-pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion) {
+static pbio_error_t pbio_control_plan_timed_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion) {
 
     pbio_error_t err;
 
@@ -760,7 +1016,7 @@ pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time
         // proceeds to use the same one.
         uint32_t time_ref = pbio_control_get_ref_time(ctl, time_now);
         pbio_trajectory_reference_t ref;
-        pbio_trajectory_get_reference(&ctl->trajectory, time_ref, &ref);
+        pbio_control_reference_at(ctl, time_ref, &ref);
         command.position_start = ref.position;
         command.speed_start = ref.speed;
 
@@ -804,6 +1060,19 @@ pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time
     pbio_control_set_control_type(ctl, time_now, PBIO_CONTROL_TYPE_TIMED, on_completion);
 
     return PBIO_SUCCESS;
+}
+
+// A supplied reference ends at a timed start, documented above. If the start
+// is refused, the reference goes on as if the start had never been asked.
+pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time_now, const pbio_control_state_t *state, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion) {
+
+    if (!ctl->reference) {
+        return pbio_control_plan_timed_control(ctl, time_now, state, duration, speed, on_completion);
+    }
+
+    pbio_control_kept_t kept;
+    pbio_control_end_reference(ctl, time_now, &kept);
+    return pbio_control_started(ctl, &kept, pbio_control_plan_timed_control(ctl, time_now, state, duration, speed, on_completion));
 }
 
 
@@ -855,6 +1124,18 @@ bool pbio_control_type_is_position(const pbio_control_t *ctl) {
  */
 bool pbio_control_type_is_time(const pbio_control_t *ctl) {
     return (ctl->type & PBIO_CONTROL_TYPE_MASK) == PBIO_CONTROL_TYPE_TIMED;
+}
+
+/**
+ * Checks if the controller is at its limit: active, with the proportional
+ * torque of its last update at the limit from which it pauses. A start does
+ * not clear it: the next update says it anew.
+ *
+ * @param [in]  ctl             The control instance.
+ * @return                      True if at the limit, false if not.
+ */
+bool pbio_control_is_at_limit(const pbio_control_t *ctl) {
+    return pbio_control_is_active(ctl) && ctl->at_limit;
 }
 
 /**
