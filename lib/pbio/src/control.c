@@ -191,10 +191,11 @@ static void pbio_control_reference_at(pbio_control_t *ctl, uint32_t time_ref, pb
  * through its current point at its current speed. The trajectory starts that
  * begin with this then see an ordinary reference to branch off from.
  *
- * At the limit a supplied reference holds no lead (control.h): there it is
- * ended with no control left active, so the start that follows plans from the
- * measured state on the wall clock and resets its integrator, by its own
- * unchanged branch for a controller that was not running.
+ * What replaces a supplied reference at the limit starts from the shaft
+ * (control.h): there it is ended with no control left active, so the start
+ * that follows plans from the measured state on the wall clock and resets its
+ * integrator, by its own unchanged branch for a controller that was not
+ * running.
  *
  * @param [in]  ctl              Control status structure.
  * @param [in]  time_now         Wall time (ticks).
@@ -795,7 +796,7 @@ pbio_error_t pbio_control_start_position_control_relative(pbio_control_t *ctl, u
     pbio_angle_t target;
 
     if (ctl->reference && ctl->at_limit) {
-        // A supplied reference at the limit holds no lead (control.h).
+        // What replaces a supplied reference at the limit starts from the shaft (control.h).
         pbio_angle_sum(&state->position, &increment, &target);
     } else if (pbio_control_is_active(ctl)) {
         // If control is already active, restart from current reference.
@@ -900,7 +901,7 @@ pbio_error_t pbio_control_start_position_control_fine(pbio_control_t *ctl, uint3
  * and the pause lifted (and the observer started from the shaft:
  * pbio_servo_follow_reference()). The application chooses @p start; for a
  * start at the limit it gives the measured position, so that the reference
- * holds no lead (control.h).
+ * starts from the shaft (control.h).
  *
  * Any other start, and any stop, ends the supplied reference. A start that
  * fails leaves the controller exactly as it was.
