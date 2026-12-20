@@ -398,9 +398,12 @@ void pbio_control_update(
         // But not if we're trying to run in the other direction (else we can get unstuck by just reversing).
         pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->speed - speed_for_direction_check) &&
         // But not if we should be accelerating in the other direction (else we can get unstuck by just reversing).
-        // A supplied reference slows as part of its shape, for most of its time under some, so it is paused
-        // all the same: it turns back by its speed (above), and is asked back by a new start (control.h).
-        (ctl->reference || pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->acceleration));
+        // A supplied reference slows as part of its shape, for most of its time under some, so its acceleration
+        // says nothing of where it goes: it is paused only while it heads toward its end, and goes on by its own
+        // time where its way leaves its end for a while (control.h).
+        (ctl->reference ?
+            pbio_int_math_sign(ref->speed) == pbio_int_math_sign(pbio_angle_diff_mdeg(&ref_end.position, &ref->position)) :
+            pbio_int_math_sign(torque_proportional) != -pbio_int_math_sign(ref->acceleration));
 
     // Position anti-windup in case of angle control (accumulated position error may not get too high)
     if (pbio_control_type_is_position(ctl)) {

@@ -135,10 +135,15 @@ typedef enum {
  * for the same time twice and must then give the same answer.
  *
  * A supplied reference at the limit holds no lead. While one is followed,
- * the controller pauses at its torque limit whether the reference speeds up
- * or slows (a trajectory keeps the stock rule, which leaves a blocked motor
- * unpaused while its reference decelerates): a shape that slows for most of
- * its time would otherwise run on ahead of a blocked shaft. And what
+ * the controller pauses at its torque limit while the reference heads toward
+ * its end, whether it speeds up or slows (a trajectory keeps the stock rule,
+ * which leaves a blocked motor unpaused while its reference decelerates): a
+ * shape that slows for most of its time would otherwise run on ahead of a
+ * blocked shaft. Where its way leaves its end for a while (it passes its end
+ * and comes back, it backs away first, or it carries on before it turns
+ * back), it is not paused there: paused, it would never turn, since what it
+ * says of itself stands still with its time. It goes on by its own time, so
+ * a shaft stopped on that way is let go as the way comes back. And what
  * replaces or turns back a supplied reference while the controller is at its
  * limit (pbio_control_is_at_limit()) starts from the shaft's measured
  * position and speed, as a start with no control active does: the starts
