@@ -805,7 +805,18 @@ pbio_error_t pbio_servo_follow_reference(pbio_servo_t *srv, const pbio_angle_t *
         return err;
     }
 
-    return pbio_control_start_reference(&srv->control, pbio_control_get_time_ticks(), start, end, duration, speed, on_completion, reference, context);
+    // A start at the limit starts from the shaft (pbio_control_start_reference),
+    // and so does the observer: held there, it has run on ahead of the shaft
+    // on its model of the drive, and a reference that starts moving from the
+    // shaft would be judged against that estimate, its speed's damping pushing
+    // the shaft past the reference.
+    bool at_limit = pbio_control_is_at_limit(&srv->control);
+    err = pbio_control_start_reference(&srv->control, pbio_control_get_time_ticks(), start, end, duration, speed, on_completion, reference, context);
+    if (err == PBIO_SUCCESS && at_limit) {
+        srv->observer.angle = state.position;
+        srv->observer.speed = state.speed;
+    }
+    return err;
 }
 
 /**
