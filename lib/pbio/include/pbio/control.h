@@ -134,8 +134,9 @@ typedef enum {
  * acceleration (control units); @p ref->time is already set. It may be asked
  * for the same time twice and must then give the same answer.
  *
- * A supplied reference at the limit runs on no further than its pause left
- * it, and what replaces it there starts from the shaft. While one is followed,
+ * A supplied reference at the limit is paused, and what replaces it there
+ * starts from the shaft. The pause is judged again at each update, on the
+ * reference's end and gain as they are then. While one is followed,
  * the controller pauses at its torque limit while the reference heads toward
  * its end, whether it speeds up or slows (a trajectory keeps the stock rule,
  * which leaves a blocked motor unpaused while its reference decelerates): a
@@ -152,10 +153,15 @@ typedef enum {
  * reference it supplies starts: started at the limit, its clock, integrator,
  * pause and observer start afresh (pbio_control_start_reference(),
  * pbio_servo_follow_reference()), and the application gives it the measured
- * position, so that it holds no lead. A reference under way whose end or
- * commanded speed changes is not started again
- * (pbio_control_set_reference_end()). A stop that holds is the stock one: it
- * holds where the reference stands, at most the lead the pause left it.
+ * position, so that it holds no lead. A reference it turns back at the limit
+ * it starts so again, rather than moving its end. A reference under way whose
+ * end or commanded speed changes is not started again
+ * (pbio_control_set_reference_end()), and is paused by the same rule: a
+ * commanded speed that lowers the gain (pid_kp_low_speed_threshold) lets it
+ * run on until the lower gain is at the limit, as a trajectory at that speed
+ * would, and an end moved behind it lifts the pause. A stop that holds is the
+ * stock one: it holds where the reference stands, at most the lead the pause
+ * left it.
  *
  * @param [in]  context   What the application passed when it started.
  * @param [in]  time      Reference time since the start (ticks).

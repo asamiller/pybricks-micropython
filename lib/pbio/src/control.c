@@ -952,9 +952,12 @@ pbio_error_t pbio_control_start_reference(pbio_control_t *ctl, uint32_t time_now
  * Moves the end of the supplied reference under way, which the controller
  * uses to judge completion and to adjust its feedback near the end, and its
  * commanded speed, which it adjusts its feedback by at low speed. It does not
- * start the reference again: its clock, its integrator, any pause at the
- * torque limit and the observer go on as they were, so a reference paused
- * at the limit keeps the lead the pause left it, no more.
+ * start the reference again: its clock, its integrator and the observer go on
+ * as they were, and its pause at the torque limit is judged again at the next
+ * update, on the new end and gain (control.h). A lower commanded speed lets a
+ * paused reference run on until the lower gain is at the limit, and an end
+ * moved behind it lifts the pause: at the limit, the application starts a
+ * reference that turns back again from the shaft instead.
  *
  * @param [in]  ctl            The control instance.
  * @param [in]  end            The new end (control units).
