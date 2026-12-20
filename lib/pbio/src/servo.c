@@ -585,6 +585,40 @@ pbio_error_t pbio_servo_stop(pbio_servo_t *srv, pbio_control_on_completion_t on_
 }
 
 /**
+ * Checks whether a start begins from the shaft: one made while the controller
+ * is at its limit that supplies a reference (pbio_control_start_reference) or
+ * ends one (pbio_control_land_reference) plans from the measured state.
+ *
+ * @param [in]  srv            The servo instance.
+ * @param [in]  supplies       Whether the start supplies a reference.
+ * @return                     True if the start begins from the shaft.
+ */
+static bool pbio_servo_starts_from_shaft(pbio_servo_t *srv, bool supplies) {
+    return pbio_control_is_at_limit(&srv->control) && (supplies || srv->control.reference);
+}
+
+/**
+ * Completes a start: one that begins from the shaft starts the observer from
+ * the shaft too. Held at the limit, the observer has run on ahead of the
+ * shaft on its model of the drive, and a motion that starts from the shaft
+ * would be judged against that estimate, its speed's damping pushing the
+ * shaft past the reference.
+ *
+ * @param [in]  srv            The servo instance.
+ * @param [in]  from_shaft     What pbio_servo_starts_from_shaft() said before the start.
+ * @param [in]  state          The state read before the start.
+ * @param [in]  err            What the start answered.
+ * @return                     @p err.
+ */
+static pbio_error_t pbio_servo_started(pbio_servo_t *srv, bool from_shaft, const pbio_control_state_t *state, pbio_error_t err) {
+    if (err == PBIO_SUCCESS && from_shaft) {
+        srv->observer.angle = state->position;
+        srv->observer.speed = state->speed;
+    }
+    return err;
+}
+
+/**
  * Runs the servo at a given speed and stops after a given duration or runs forever.
  *
  * @param [in]  srv            The servo instance.
@@ -617,7 +651,8 @@ static pbio_error_t pbio_servo_run_time_common(pbio_servo_t *srv, int32_t speed,
     }
 
     // Start a timed maneuver.
-    return pbio_control_start_timed_control(&srv->control, time_now, &state, duration, speed, on_completion);
+    bool from_shaft = pbio_servo_starts_from_shaft(srv, false);
+    return pbio_servo_started(srv, from_shaft, &state, pbio_control_start_timed_control(&srv->control, time_now, &state, duration, speed, on_completion));
 }
 
 /**
@@ -723,8 +758,8 @@ pbio_error_t pbio_servo_run_target(pbio_servo_t *srv, int32_t speed, int32_t tar
         return pbio_servo_run_angle(srv, speed, 0, on_completion);
     }
 
-
-    return pbio_control_start_position_control(&srv->control, time_now, &state, target, speed, on_completion);
+    bool from_shaft = pbio_servo_starts_from_shaft(srv, false);
+    return pbio_servo_started(srv, from_shaft, &state, pbio_control_start_position_control(&srv->control, time_now, &state, target, speed, on_completion));
 }
 
 /**
@@ -767,7 +802,8 @@ pbio_error_t pbio_servo_run_target_fine(pbio_servo_t *srv, int32_t speed, const 
         return pbio_servo_run_angle(srv, speed, 0, on_completion);
     }
 
-    return pbio_control_start_position_control_fine(&srv->control, time_now, &state, target, speed, on_completion);
+    bool from_shaft = pbio_servo_starts_from_shaft(srv, false);
+    return pbio_servo_started(srv, from_shaft, &state, pbio_control_start_position_control_fine(&srv->control, time_now, &state, target, speed, on_completion));
 }
 
 /**
@@ -805,18 +841,9 @@ pbio_error_t pbio_servo_follow_reference(pbio_servo_t *srv, const pbio_angle_t *
         return err;
     }
 
-    // A start at the limit starts from the shaft (pbio_control_start_reference),
-    // and so does the observer: held there, it has run on ahead of the shaft
-    // on its model of the drive, and a reference that starts moving from the
-    // shaft would be judged against that estimate, its speed's damping pushing
-    // the shaft past the reference.
-    bool at_limit = pbio_control_is_at_limit(&srv->control);
-    err = pbio_control_start_reference(&srv->control, pbio_control_get_time_ticks(), start, end, duration, speed, on_completion, reference, context);
-    if (err == PBIO_SUCCESS && at_limit) {
-        srv->observer.angle = state.position;
-        srv->observer.speed = state.speed;
-    }
-    return err;
+    // A start at the limit starts from the shaft (pbio_control_start_reference).
+    bool from_shaft = pbio_servo_starts_from_shaft(srv, true);
+    return pbio_servo_started(srv, from_shaft, &state, pbio_control_start_reference(&srv->control, pbio_control_get_time_ticks(), start, end, duration, speed, on_completion, reference, context));
 }
 
 /**
@@ -866,7 +893,8 @@ pbio_error_t pbio_servo_run_angle(pbio_servo_t *srv, int32_t speed, int32_t angl
     }
 
     // Start the relative angle control
-    return pbio_control_start_position_control_relative(&srv->control, time_now, &state, angle, speed, on_completion, true);
+    bool from_shaft = pbio_servo_starts_from_shaft(srv, false);
+    return pbio_servo_started(srv, from_shaft, &state, pbio_control_start_position_control_relative(&srv->control, time_now, &state, angle, speed, on_completion, true));
 }
 
 /**
