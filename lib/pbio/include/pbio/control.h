@@ -159,7 +159,10 @@ typedef void (*pbio_control_reference_func_t)(void *context, uint32_t time, pbio
 
 /**
  * Duration of a supplied reference that has no end time. It is complete
- * wherever the tolerances of its end say, and its end can be moved.
+ * wherever the tolerances of its end say, and its end can be moved. Its
+ * position integral builds by the stock rule only while it rests: moving, its
+ * end is only the latest one, which leads a lagging shaft all the way, and
+ * the integral may only shrink.
  */
 #define PBIO_CONTROL_REFERENCE_ENDLESS (0)
 

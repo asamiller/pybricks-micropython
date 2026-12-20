@@ -352,8 +352,15 @@ void pbio_control_update(
     if (pbio_control_type_is_position(ctl)) {
         // Get error to final position, used below to adjust controls near end.
         target_error = pbio_angle_diff_mdeg(&ref_end.position, &state->position);
+        // The integral builds near the end of a motion. An endless supplied
+        // reference's end is only its latest one, moved on as it goes, so it
+        // builds once the reference rests; while it moves, it only shrinks:
+        // given a distance outside the integral's band, as timed control is,
+        // whatever the band's deadzone.
+        bool on_its_way = ctl->reference && ref->speed != 0 &&
+            pbio_trajectory_get_duration(&ctl->trajectory) == PBIO_CONTROL_REFERENCE_ENDLESS;
         // Update count integral error and get current error state
-        integral_error = pbio_position_integrator_update(&ctl->position_integrator, position_error, target_error);
+        integral_error = pbio_position_integrator_update(&ctl->position_integrator, position_error, on_its_way ? INT32_MAX : target_error);
         // For position control, the proportional term is the real position error.
         position_error_used = position_error;
     } else {
@@ -874,9 +881,12 @@ pbio_error_t pbio_control_start_position_control_fine(pbio_control_t *ctl, uint3
 
 /**
  * Starts the controller to follow a reference that the application supplies
- * in place of a trajectory. This is position control: the same feedback,
- * pausing at the torque limit, completion and on-completion action as a
- * trajectory to the same end.
+ * in place of a trajectory. This is position control: the same PID,
+ * completion tolerances and on-completion action as a trajectory to the same
+ * end. It differs from a trajectory in three ways, stated in control.h: it
+ * is paused at the torque limit only while it heads toward its end; started
+ * at the limit, it starts from the measured state; and with no end time, its
+ * position integral builds only while it rests.
  *
  * The reference starts on the reference clock of position control that is
  * already active, else at @p time_now. After @p duration it is at rest on
