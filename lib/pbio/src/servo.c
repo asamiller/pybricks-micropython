@@ -585,9 +585,12 @@ pbio_error_t pbio_servo_stop(pbio_servo_t *srv, pbio_control_on_completion_t on_
 }
 
 /**
- * Checks whether a start begins from the shaft: one made while the controller
- * is at its limit that supplies a reference (pbio_control_start_reference) or
- * ends one (pbio_control_land_reference) plans from the measured state.
+ * Checks whether a start begins afresh at the shaft: one made while the
+ * controller is at its limit that ends a supplied reference
+ * (pbio_control_land_reference) plans from the measured state, and one that
+ * supplies a reference (pbio_control_start_reference) restarts its clock,
+ * integrator and pause, its start the measured position the application
+ * gives it (control.h). Either way the observer then starts from the shaft.
  *
  * @param [in]  srv            The servo instance.
  * @param [in]  supplies       Whether the start supplies a reference.

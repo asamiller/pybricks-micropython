@@ -134,7 +134,8 @@ typedef enum {
  * acceleration (control units); @p ref->time is already set. It may be asked
  * for the same time twice and must then give the same answer.
  *
- * A supplied reference at the limit holds no lead. While one is followed,
+ * A supplied reference at the limit runs on no further than its pause left
+ * it, and what replaces it there starts from the shaft. While one is followed,
  * the controller pauses at its torque limit while the reference heads toward
  * its end, whether it speeds up or slows (a trajectory keeps the stock rule,
  * which leaves a blocked motor unpaused while its reference decelerates): a
@@ -146,10 +147,15 @@ typedef enum {
  * a shaft stopped on that way is let go as the way comes back. And what
  * replaces or turns back a supplied reference while the controller is at its
  * limit (pbio_control_is_at_limit()) starts from the shaft's measured
- * position and speed, as a start with no control active does: the starts
- * that end a supplied reference do so here, and the application does so for
- * the references it supplies. A stop that holds is the stock one: it holds
- * where the reference stands, at most the lead the pause left it.
+ * position and speed, as a start with no control active does. The starts
+ * that end a supplied reference do so here. The application chooses where a
+ * reference it supplies starts: started at the limit, its clock, integrator,
+ * pause and observer start afresh (pbio_control_start_reference(),
+ * pbio_servo_follow_reference()), and the application gives it the measured
+ * position, so that it holds no lead. A reference under way whose end or
+ * commanded speed changes is not started again
+ * (pbio_control_set_reference_end()). A stop that holds is the stock one: it
+ * holds where the reference stands, at most the lead the pause left it.
  *
  * @param [in]  context   What the application passed when it started.
  * @param [in]  time      Reference time since the start (ticks).
@@ -162,7 +168,13 @@ typedef void (*pbio_control_reference_func_t)(void *context, uint32_t time, pbio
  * wherever the tolerances of its end say, and its end can be moved. Its
  * position integral builds by the stock rule only while it rests: moving, its
  * end is only the latest one, which leads a lagging shaft all the way, and
- * the integral may only shrink.
+ * the integral may only shrink. So under a steady load it builds no integral
+ * on its way, and at rest the shaft stands inside the integral's deadzone,
+ * short of its end, where a trajectory's integral, built on its approach,
+ * brings its shaft nearer. In a review's simulated probe (a load of 12 degrees
+ * of kp against a drag at 60 deg/s, on the 88013's plant) a follow rested
+ * 5.9 degrees short and Pybricks' own move to its last reading 2.8. No test
+ * holds a loaded motion yet; the bench reads one before this is judged.
  */
 #define PBIO_CONTROL_REFERENCE_ENDLESS (0)
 
@@ -267,7 +279,7 @@ pbio_error_t pbio_control_start_timed_control(pbio_control_t *ctl, uint32_t time
 // Follow a reference supplied by the application:
 
 pbio_error_t pbio_control_start_reference(pbio_control_t *ctl, uint32_t time_now, const pbio_angle_t *start, const pbio_angle_t *end, uint32_t duration, int32_t speed, pbio_control_on_completion_t on_completion, pbio_control_reference_func_t reference, void *context);
-void pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end);
+pbio_error_t pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end, int32_t speed);
 bool pbio_control_follows_reference(const pbio_control_t *ctl, pbio_control_reference_func_t reference, const void *context);
 
 #endif // _PBIO_CONTROL_H_

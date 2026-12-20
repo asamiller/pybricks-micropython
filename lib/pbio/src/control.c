@@ -355,8 +355,8 @@ void pbio_control_update(
         // The integral builds near the end of a motion. An endless supplied
         // reference's end is only its latest one, moved on as it goes, so it
         // builds once the reference rests; while it moves, it only shrinks:
-        // given a distance outside the integral's band, as timed control is,
-        // whatever the band's deadzone.
+        // the integrator is given a distance beyond its band, so only an
+        // error that shrinks is added, whatever the band's deadzone.
         bool on_its_way = ctl->reference && ref->speed != 0 &&
             pbio_trajectory_get_duration(&ctl->trajectory) == PBIO_CONTROL_REFERENCE_ENDLESS;
         // Update count integral error and get current error state
@@ -883,23 +883,24 @@ pbio_error_t pbio_control_start_position_control_fine(pbio_control_t *ctl, uint3
  * Starts the controller to follow a reference that the application supplies
  * in place of a trajectory. This is position control: the same PID,
  * completion tolerances and on-completion action as a trajectory to the same
- * end. It differs from a trajectory in three ways, stated in control.h: it
- * is paused at the torque limit only while it heads toward its end; started
- * at the limit, it starts from the measured state; and with no end time, its
- * position integral builds only while it rests.
+ * end. Where it differs from a trajectory is stated in control.h
+ * (pbio_control_reference_func_t, ::PBIO_CONTROL_REFERENCE_ENDLESS).
  *
  * The reference starts on the reference clock of position control that is
  * already active, else at @p time_now. After @p duration it is at rest on
  * @p end. With ::PBIO_CONTROL_REFERENCE_ENDLESS it has no end time: it is
- * complete wherever the tolerances of its end say, and its end can be moved
- * with pbio_control_set_reference_end(). It has no end to remember either,
+ * complete wherever the tolerances of its end say, and its end and commanded
+ * speed can be moved with pbio_control_set_reference_end(), which does not
+ * start it again. It has no end to remember either,
  * so it is refused with a smart coast or a smart brake, which would never
  * be taken.
  *
  * Started while the controller is at its limit (pbio_control_is_at_limit()),
  * it starts as with no control active: at @p time_now, the integrator reset
- * and the pause lifted. The application then gives it the measured position
- * as @p start (control.h).
+ * and the pause lifted (and the observer started from the shaft:
+ * pbio_servo_follow_reference()). The application chooses @p start; for a
+ * start at the limit it gives the measured position, so that the reference
+ * holds no lead (control.h).
  *
  * Any other start, and any stop, ends the supplied reference. A start that
  * fails leaves the controller exactly as it was.
@@ -948,22 +949,37 @@ pbio_error_t pbio_control_start_reference(pbio_control_t *ctl, uint32_t time_now
 }
 
 /**
- * Moves the end of the supplied reference, which the controller uses to judge
- * completion and to adjust its feedback near the end.
+ * Moves the end of the supplied reference under way, which the controller
+ * uses to judge completion and to adjust its feedback near the end, and its
+ * commanded speed, which it adjusts its feedback by at low speed. It does not
+ * start the reference again: its clock, its integrator, any pause at the
+ * torque limit and the observer go on as they were, so a reference paused
+ * at the limit keeps the lead the pause left it, no more.
  *
  * @param [in]  ctl            The control instance.
  * @param [in]  end            The new end (control units).
+ * @param [in]  speed          The commanded speed (control units), as for a trajectory.
+ * @return                     ::PBIO_ERROR_INVALID_OP if no reference is supplied,
+ *                             ::PBIO_ERROR_INVALID_ARG if a trajectory could not hold
+ *                             the speed (nothing then changes), otherwise ::PBIO_SUCCESS.
  */
-void pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end) {
+pbio_error_t pbio_control_set_reference_end(pbio_control_t *ctl, const pbio_angle_t *end, int32_t speed) {
 
     if (!ctl->reference) {
-        return;
+        return PBIO_ERROR_INVALID_OP;
     }
 
     // Only the end of an envelope is read from its positions, so place the
-    // envelope on the new end. Any end is then one a trajectory can hold.
-    ctl->trajectory.start.position = *end;
-    ctl->trajectory.th3 = 0;
+    // envelope on the new end, at its own start time and duration. Any end is
+    // then one a trajectory can hold.
+    pbio_trajectory_command_t command = {
+        .time_start = ctl->trajectory.start.time,
+        .position_start = *end,
+        .position_end = *end,
+        .duration = pbio_trajectory_get_duration(&ctl->trajectory),
+        .speed_target = speed,
+    };
+    return pbio_trajectory_make_envelope(&ctl->trajectory, &command);
 }
 
 /**
